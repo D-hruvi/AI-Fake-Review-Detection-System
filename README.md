@@ -1,4 +1,4 @@
-# Fake Review Detector — Deployable App
+# Fake Review Detector: Deployable App
 
 Flask app serving the TF-IDF + XGBoost model (trained in `scripts/04_retrain_augmented.py`)
 with per-prediction SHAP explanations, shown as inline highlighted words in the UI.
