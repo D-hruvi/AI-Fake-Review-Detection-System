@@ -76,6 +76,27 @@ DOMAIN_STOP_BLACKLIST = {
     "husband", "wife", "kids", "family", "daughter", "son",
 }
 
+# Pure grammatical glue words. A term made ONLY of these (e.g. "the", "had",
+# "of the", "had a") says nothing a human can interpret, so it is dropped from
+# the vocabulary at training time and from SHAP explanations at inference time.
+# Negations ("not", "no") and contrast words ("but", "however") are kept on
+# purpose because they carry real evaluative meaning.
+FUNCTION_WORDS = {
+    "the", "a", "an", "and", "or", "of", "to", "in", "on", "at", "for", "with",
+    "by", "from", "as", "is", "was", "were", "are", "be", "been", "being", "am",
+    "had", "has", "have", "having", "do", "did", "does", "it", "its", "this",
+    "that", "these", "those", "i", "me", "my", "we", "us", "our", "you", "your",
+    "he", "she", "they", "them", "their", "there", "here", "so", "if", "then",
+    "than", "would", "could", "will", "can", "up", "out", "about", "into",
+    "over", "which", "who", "what", "when", "all", "one", "get", "got",
+}
+
+
+def is_content_term(term: str) -> bool:
+    """True if the term has at least one token that is not a function word."""
+    return any(tok not in FUNCTION_WORDS for tok in term.split())
+
+
 PARTICIPLE_RE = re.compile(
     r",\s+(?:making|offering|giving|leaving|ensuring|creating|adding|letting|"
     r"allowing|providing|turning|helping|bringing|keeping|putting|showing|setting|"

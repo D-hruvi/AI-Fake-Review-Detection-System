@@ -45,6 +45,7 @@ from features import (
     LLM_STYLE_COLS,
     STYLE_FEATURE_NAMES,
     extract_style_features,
+    is_content_term,
     mask_entities,
 )
 
@@ -163,6 +164,7 @@ def main():
         term
         for term in (set(vh.vocabulary_) & set(vp.vocabulary_))
         if not any(tok in DOMAIN_STOP_BLACKLIST for tok in term.split())
+        and is_content_term(term)
     )
     assert "chicago" not in shared_vocab, "Spurious entity leaked into vocabulary!"
 

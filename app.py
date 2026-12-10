@@ -22,6 +22,7 @@ from features import (
     STYLE_FEATURE_NAMES,
     extract_highlight_spans,
     extract_style_features,
+    is_content_term,
     mask_entities,
 )
 
@@ -110,7 +111,11 @@ def analyze_review(text: str) -> dict:
     # Lexical / discourse signals (only tokens actually present in the review)
     nonzero_idx = np.where(X_tfidf.toarray()[0] != 0)[0]
     lex_contribs = sorted(
-        [(str(feature_names[i]), float(alpha_1 * sv1[i])) for i in nonzero_idx],
+        [
+            (str(feature_names[i]), float(alpha_1 * sv1[i]))
+            for i in nonzero_idx
+            if is_content_term(str(feature_names[i]))
+        ],
         key=lambda x: abs(x[1]),
         reverse=True,
     )
