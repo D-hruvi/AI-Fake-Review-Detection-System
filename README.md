@@ -1,55 +1,53 @@
-# Fake Review Detector: Deployable App
+# Fake Review Detector — Review Forensics
 
-Flask app serving the TF-IDF + XGBoost model (trained in `scripts/04_retrain_augmented.py`)
-with per-prediction SHAP explanations, shown as inline highlighted words in the UI.
+Flask app serving a domain-neutral, entity-debiased Dual-Expert ensemble with per-prediction SHAP explanations (both discourse/word signals and stylometric/structural forensics).
+
+## What Changed & Why
+
+Previously, the classifier trained raw English-stopword-filtered TF-IDF on a single Chicago hotel corpus (Ott et al.) plus 90 Claude reviews. That caused:
+- **Spurious entity leakage** (`chicago`, `millennium`, `michigan`, hotel names) acting as fake-review shortcuts
+- **Single-generator overfitting** (`honestly`, `genuinely`) that failed to generalize to unseen LLMs or non-hotel reviews
+- **Broken bigram highlighting** in the UI
+
+The updated pipeline (`features.py`, `scripts/train_model.py`, `app.py`, `templates/index.html`) fixes this via:
+1. **Entity & domain debiasing**: Masks known city/hotel/platform entities and restricts TF-IDF strictly to cross-domain discourse/evaluative terms shared across both Ott et al. (hotels) and Salminen et al. (10 product categories), excluding domain-specific nouns.
+2. **23 length-invariant stylometric & AI-pattern features**: Sentence burstiness (`sent_len_cv`, short/long ratios), proper-noun-stripped word complexity, Herdan's lexical diversity, participial clause framing (`, making / offering ...`), balanced concessions (`While ..., ...`), promotional/AI clichés, discourse adverbs, superlative-to-contrast imbalance, contractions, and pronouns.
+3. **Dual-Expert Calibrated Stacker**:
+   - **Expert 1 (Traditional & Bot Discourse)**: XGBoost + Logistic Regression on cross-domain TF-IDF + stylometry.
+   - **Expert 2 (Modern LLM Stylometry)**: XGBoost + Logistic Regression on 17 pure-stylometry & AI-pattern features (no topic nouns or single-word lexical tics).
+   - **Meta-Stacker**: Logistic Regression calibrated via 3-fold out-of-fold probabilities, outputting a 3-tier verdict (`real`, `uncertain`, `fake`).
+4. **Faithful SHAP & Span Highlighting**: Combines `TreeExplainer` + exact linear SHAP across both experts and computes exact non-overlapping character `highlight_spans` on the backend.
 
 ## Run locally
 
 ```bash
-cd deploy
 pip install -r requirements.txt
 python app.py
-# open http://localhost:5000
+# open http://localhost:5001
+```
+
+## Retrain the model
+
+```bash
+python scripts/train_model.py --data-dir "/path/to/data"
+```
+
+## Run tests
+
+```bash
+python3 -m unittest discover -s tests -v
 ```
 
 ## Deploy on Render
 
-1. Push this `deploy/` folder to a GitHub repo (or push the whole project and set Render's
-   root directory to `deploy/`).
-2. On Render: **New → Web Service** → connect the repo.
-3. Settings:
-   - **Build Command**: `pip install -r requirements.txt`
-   - **Start Command**: `gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --timeout 60`
-     (already set in `Procfile`, Render should pick it up automatically)
-   - **Instance type**: the free/starter tier is fine — model is small (~600KB pickled),
-     no GPU needed, matches the CPU-only constraint from the research phase.
-4. No environment variables required for the base app (the Groq generation script is
-   separate and NOT part of this deployed app — it's a data-prep tool, not a runtime
-   dependency).
-5. Deploy. First request may be slow (cold start + XGBoost/SHAP import), subsequent
-   requests are fast (SHAP TreeExplainer is efficient for tree models).
-
-## What's included
-
-- `app.py` — Flask backend: `/predict` (POST, JSON `{"text": "..."}`) and `/health`
-- `templates/index.html` — single-page frontend, no build step needed
-- `model_files/augmented_model.pkl`, `model_files/augmented_vectorizer.pkl` — the trained
-  model and TF-IDF vectorizer from the research phase, pickled
-
-## Known limitation surfaced in the UI
-
-The augmented model's improvement on LLM-style fakes was measured against a single LLM
-author's writing (see the main project's `RESEARCH_SUMMARY.md`, Experiment 2). The app's
-UI includes this caveat directly so users don't over-trust the "fake" verdict on text
-written by a different LLM or a different prompting style than what the model saw in
-training. If you generate a larger, multi-generator training set later (e.g. via
-`scripts/00_generate_with_groq.py` in the parent project), retrain and swap the two
-`.pkl` files in `model_files/` — the app code doesn't need to change.
+- **Build Command**: `pip install -r requirements.txt`
+- **Start Command**: `gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --timeout 60` (configured in `Procfile`)
+- Bundle size: `model_files/detector_bundle.pkl` (~772 KB), CPU-only.
 
 ## API example
 
 ```bash
-curl -X POST https://your-app.onrender.com/predict \
+curl -X POST http://localhost:5001/predict \
   -H "Content-Type: application/json" \
-  -d '{"text": "We stayed at this hotel for three nights and the room was clean and comfortable. Staff were friendly and the location was convenient for downtown."}'
+  -d '{"text": "We stayed here for two nights in Chicago. The room was small but spotless, though street noise near the window kept me up until midnight."}'
 ```

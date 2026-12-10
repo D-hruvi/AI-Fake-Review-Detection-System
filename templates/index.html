@@ -18,6 +18,8 @@
     --real: #2f5d43;
     --real-bg: #dfe9de;
     --accent: #8a6d3b;
+    --warn: #8a5a18;
+    --warn-bg: #f4ebd9;
   }
 
   * { box-sizing: border-box; }
@@ -32,7 +34,7 @@
   }
 
   .wrap {
-    max-width: 760px;
+    max-width: 780px;
     margin: 0 auto;
     padding: 56px 24px 96px;
   }
@@ -40,7 +42,7 @@
   header {
     border-bottom: 1px solid var(--rule);
     padding-bottom: 24px;
-    margin-bottom: 40px;
+    margin-bottom: 36px;
   }
 
   .eyebrow {
@@ -63,7 +65,7 @@
   .dek {
     color: var(--ink-soft);
     font-size: 15px;
-    max-width: 56ch;
+    max-width: 60ch;
   }
 
   .caveat {
@@ -71,7 +73,7 @@
     padding: 12px 16px;
     background: var(--paper-raised);
     border-left: 3px solid var(--accent);
-    font-size: 13px;
+    font-size: 12.5px;
     color: var(--ink-soft);
     font-family: 'IBM Plex Mono', monospace;
     line-height: 1.6;
@@ -146,7 +148,7 @@
   }
 
   #result {
-    margin-top: 48px;
+    margin-top: 44px;
     display: none;
   }
 
@@ -154,7 +156,7 @@
     display: flex;
     align-items: baseline;
     gap: 18px;
-    margin-bottom: 28px;
+    margin-bottom: 20px;
     flex-wrap: wrap;
   }
 
@@ -162,7 +164,7 @@
     font-family: 'Newsreader', serif;
     font-style: italic;
     font-weight: 600;
-    font-size: 30px;
+    font-size: 28px;
     padding: 6px 18px;
     border: 3px solid currentColor;
     border-radius: 3px;
@@ -172,6 +174,7 @@
 
   .stamp.fake { color: var(--fake); }
   .stamp.real { color: var(--real); }
+  .stamp.uncertain { color: var(--warn); background: var(--warn-bg); }
 
   .confidence {
     font-family: 'IBM Plex Mono', monospace;
@@ -180,6 +183,43 @@
   }
 
   .confidence strong { color: var(--ink); }
+
+  .breakdown-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    margin-bottom: 28px;
+  }
+
+  .meter-card {
+    background: var(--paper-raised);
+    border: 1px solid var(--rule);
+    padding: 14px 16px;
+    border-radius: 2px;
+  }
+
+  .meter-head {
+    display: flex;
+    justify-content: space-between;
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 12px;
+    color: var(--ink-soft);
+    margin-bottom: 8px;
+  }
+
+  .meter-head strong { color: var(--ink); }
+
+  .meter-track {
+    height: 6px;
+    background: var(--rule);
+    border-radius: 2px;
+    overflow: hidden;
+  }
+
+  .meter-fill {
+    height: 100%;
+    transition: width 0.25s ease;
+  }
 
   .section-label {
     font-family: 'IBM Plex Mono', monospace;
@@ -198,7 +238,8 @@
     border: 1px solid var(--rule);
     padding: 20px;
     border-radius: 2px;
-    margin-bottom: 32px;
+    margin-bottom: 28px;
+    white-space: pre-wrap;
   }
 
   mark.fake-mark {
@@ -209,6 +250,7 @@
     text-decoration: underline;
     text-decoration-style: wavy;
     text-decoration-color: var(--fake);
+    cursor: help;
   }
 
   mark.real-mark {
@@ -216,6 +258,7 @@
     color: var(--real);
     padding: 1px 3px;
     border-radius: 2px;
+    cursor: help;
   }
 
   .legend {
@@ -224,13 +267,38 @@
     font-family: 'IBM Plex Mono', monospace;
     font-size: 12px;
     color: var(--ink-soft);
-    margin-bottom: 32px;
+    margin-bottom: 18px;
   }
 
   .legend span { display: inline-flex; align-items: center; gap: 6px; }
   .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
   .swatch.fake-sw { background: var(--fake); }
   .swatch.real-sw { background: var(--real); }
+
+  .style-list {
+    background: var(--paper-raised);
+    border: 1px solid var(--rule);
+    padding: 12px 16px;
+    border-radius: 2px;
+    margin-bottom: 28px;
+  }
+
+  .style-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 12.5px;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .style-item:last-child { border-bottom: none; }
+  .style-meta { display: inline-flex; gap: 14px; align-items: baseline; flex-shrink: 0; }
+  .style-val { color: var(--ink-soft); }
+  .shap-pos { color: var(--fake); font-weight: 500; }
+  .shap-neg { color: var(--real); font-weight: 500; }
 
   .signals {
     display: grid;
@@ -270,7 +338,7 @@
   }
 
   @media (max-width: 560px) {
-    .signals { grid-template-columns: 1fr; }
+    .signals, .breakdown-grid { grid-template-columns: 1fr; }
     h1 { font-size: 27px; }
   }
 </style>
@@ -280,14 +348,14 @@
     <header>
       <div class="eyebrow">Review Forensics — Case Analysis Tool</div>
       <h1>Is this review real?</h1>
-      <p class="dek">Paste a review below. The model flags language patterns statistically associated with fabricated reviews and shows its reasoning inline.</p>
+      <p class="dek">Paste any hotel, restaurant, or product review below. A dual-expert model evaluates both discourse/deception cues and LLM writing style without relying on spurious city or brand names.</p>
       <div class="caveat">
-        NOTE ON RELIABILITY — trained on hotel reviews (Chicago corpus) plus a small set of LLM-written fakes from a single generator. Detection of that specific generator's style may be inflated by author-specific phrasing rather than general "AI-written" signal. Treat output as a signal, not a verdict.
+        METHODOLOGY — trained across Ott et al. (hotels), Salminen et al. (10 product categories), and multi-style LLM reviews. Place names, hotel brands, and domain-specific nouns are masked so predictions come from writing style, structure, and discourse patterns rather than keywords like "Chicago". Treat output as a forensic signal, not an absolute verdict.
       </div>
     </header>
 
     <label for="reviewInput">Review text</label>
-    <textarea id="reviewInput" placeholder="Paste a hotel or product review here (at least a couple of sentences)…"></textarea>
+    <textarea id="reviewInput" placeholder="Paste a hotel, restaurant, or product review here (at least a couple of sentences)…"></textarea>
     <div class="row">
       <span class="wordcount" id="wordcount">0 words</span>
       <button id="analyzeBtn">Analyze review</button>
@@ -297,7 +365,24 @@
     <div id="result">
       <div class="verdict-row">
         <span class="stamp" id="stampEl"></span>
-        <span class="confidence">confidence <strong id="confidenceEl"></strong></span>
+        <span class="confidence" id="confidenceWrap"></span>
+      </div>
+
+      <div class="breakdown-grid">
+        <div class="meter-card">
+          <div class="meter-head">
+            <span>Traditional / Bot Discourse</span>
+            <strong id="tradPctEl">0%</strong>
+          </div>
+          <div class="meter-track"><div class="meter-fill" id="tradBarEl"></div></div>
+        </div>
+        <div class="meter-card">
+          <div class="meter-head">
+            <span>LLM Style &amp; Structure</span>
+            <strong id="llmPctEl">0%</strong>
+          </div>
+          <div class="meter-track"><div class="meter-fill" id="llmBarEl"></div></div>
+        </div>
       </div>
 
       <div class="legend">
@@ -305,23 +390,26 @@
         <span><span class="swatch real-sw"></span> pushes toward real</span>
       </div>
 
-      <div class="section-label">Annotated text</div>
+      <div class="section-label">Annotated text (hover highlights for reason)</div>
       <div class="annotated" id="annotatedEl"></div>
+
+      <div class="section-label">Writing Style &amp; Structure Forensics (SHAP)</div>
+      <div class="style-list" id="styleSignalsEl"></div>
 
       <div class="signals">
         <div class="signal-col fake-col">
-          <h3>Top fake signals</h3>
+          <h3>Discourse signals → Fake</h3>
           <div id="fakeSignalsEl"></div>
         </div>
         <div class="signal-col real-col">
-          <h3>Top real signals</h3>
+          <h3>Discourse signals → Real</h3>
           <div id="realSignalsEl"></div>
         </div>
       </div>
     </div>
 
     <footer>
-      TF-IDF + XGBoost classifier, trained on the Ott et al. Deceptive Opinion Spam Corpus augmented with LLM-authored fakes. SHAP (TreeExplainer) used for per-word attribution. Research prototype — not a substitute for platform-level review moderation.
+      Domain-neutral Dual-Expert classifier (Cross-Domain TF-IDF + 23 Stylometric &amp; AI-Pattern Features; XGBoost + Logistic Regression calibrated stacker). SHAP (TreeExplainer + exact linear SHAP) used for per-prediction attribution.
     </footer>
   </div>
 
@@ -338,19 +426,33 @@
   });
 
   function escapeHtml(s) {
-    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
-  function annotateText(text, fakeWords, realWords) {
-    const fakeSet = new Set(fakeWords.map(w => w.toLowerCase()));
-    const realSet = new Set(realWords.map(w => w.toLowerCase()));
-    const tokens = text.split(/(\s+)/);
-    return tokens.map(tok => {
-      const clean = tok.toLowerCase().replace(/[^a-z']/g, '');
-      if (fakeSet.has(clean)) return `<mark class="fake-mark">${escapeHtml(tok)}</mark>`;
-      if (realSet.has(clean)) return `<mark class="real-mark">${escapeHtml(tok)}</mark>`;
-      return escapeHtml(tok);
-    }).join('');
+  function renderAnnotatedSpans(text, spans) {
+    if (!spans || !spans.length) return escapeHtml(text);
+    let out = '';
+    let cursor = 0;
+    for (const sp of spans) {
+      if (sp.start > cursor) {
+        out += escapeHtml(text.slice(cursor, sp.start));
+      }
+      const cls = sp.kind === 'fake' ? 'fake-mark' : 'real-mark';
+      const chunk = text.slice(sp.start, sp.end);
+      out += `<mark class="${cls}" title="${escapeHtml(sp.reason || '')}">${escapeHtml(chunk)}</mark>`;
+      cursor = sp.end;
+    }
+    if (cursor < text.length) {
+      out += escapeHtml(text.slice(cursor));
+    }
+    return out;
+  }
+
+  function setMeter(pctEl, barEl, prob) {
+    const pct = Math.round(prob * 100);
+    pctEl.textContent = `${pct}%`;
+    barEl.style.width = `${pct}%`;
+    barEl.style.background = prob >= 0.6 ? 'var(--fake)' : (prob <= 0.4 ? 'var(--real)' : 'var(--warn)');
   }
 
   btn.addEventListener('click', async () => {
@@ -382,23 +484,43 @@
       }
 
       const stampEl = document.getElementById('stampEl');
-      stampEl.textContent = data.prediction === 'fake' ? 'LIKELY FAKE' : 'LIKELY GENUINE';
-      stampEl.className = 'stamp ' + (data.prediction === 'fake' ? 'fake' : 'real');
+      const confWrap = document.getElementById('confidenceWrap');
+      if (data.prediction === 'fake') {
+        stampEl.textContent = 'LIKELY FAKE';
+        stampEl.className = 'stamp fake';
+        confWrap.innerHTML = `confidence <strong>${Math.round(data.confidence * 100)}%</strong> (fake risk ${Math.round(data.p_fake * 100)}%)`;
+      } else if (data.prediction === 'real') {
+        stampEl.textContent = 'LIKELY GENUINE';
+        stampEl.className = 'stamp real';
+        confWrap.innerHTML = `confidence <strong>${Math.round(data.confidence * 100)}%</strong> (fake risk ${Math.round(data.p_fake * 100)}%)`;
+      } else {
+        stampEl.textContent = 'MIXED SIGNALS';
+        stampEl.className = 'stamp uncertain';
+        confWrap.innerHTML = `borderline — fake risk <strong>${Math.round(data.p_fake * 100)}%</strong>`;
+      }
 
-      document.getElementById('confidenceEl').textContent = Math.round(data.confidence * 100) + '%';
+      setMeter(document.getElementById('tradPctEl'), document.getElementById('tradBarEl'), data.signals_breakdown.traditional_bot);
+      setMeter(document.getElementById('llmPctEl'), document.getElementById('llmBarEl'), data.signals_breakdown.llm_style);
 
-      const fakeWords = data.top_fake_signals.map(s => s.word.split(' ').pop());
-      const realWords = data.top_real_signals.map(s => s.word.split(' ').pop());
-      document.getElementById('annotatedEl').innerHTML = annotateText(text, fakeWords, realWords);
+      document.getElementById('annotatedEl').innerHTML = renderAnnotatedSpans(text, data.highlight_spans);
+
+      const styleEl = document.getElementById('styleSignalsEl');
+      styleEl.innerHTML = (data.style_signals && data.style_signals.length)
+        ? data.style_signals.map(s => {
+            const sign = s.shap > 0 ? `+${s.shap.toFixed(3)}` : s.shap.toFixed(3);
+            const cls = s.shap > 0 ? 'shap-pos' : 'shap-neg';
+            return `<div class="style-item"><span>${escapeHtml(s.label)}</span><span class="style-meta"><span class="style-val">${escapeHtml(s.value)}</span><span class="${cls}">${sign}</span></span></div>`;
+          }).join('')
+        : '<div class="style-item"><span>No dominant stylometric skew detected</span></div>';
 
       const fakeContainer = document.getElementById('fakeSignalsEl');
       fakeContainer.innerHTML = data.top_fake_signals.length
-        ? data.top_fake_signals.map(s => `<div class="signal-item"><span>${escapeHtml(s.word)}</span><span>+${s.shap.toFixed(3)}</span></div>`).join('')
+        ? data.top_fake_signals.map(s => `<div class="signal-item"><span>${escapeHtml(s.word)}</span><span class="shap-pos">+${s.shap.toFixed(3)}</span></div>`).join('')
         : '<div class="signal-item">none detected</div>';
 
       const realContainer = document.getElementById('realSignalsEl');
       realContainer.innerHTML = data.top_real_signals.length
-        ? data.top_real_signals.map(s => `<div class="signal-item"><span>${escapeHtml(s.word)}</span><span>${s.shap.toFixed(3)}</span></div>`).join('')
+        ? data.top_real_signals.map(s => `<div class="signal-item"><span>${escapeHtml(s.word)}</span><span class="shap-neg">${s.shap.toFixed(3)}</span></div>`).join('')
         : '<div class="signal-item">none detected</div>';
 
       resultEl.style.display = 'block';
