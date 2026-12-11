@@ -1,0 +1,85 @@
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from app import app  # noqa: E402
+from summarizer import sentence_sentiment, summarize_hotel  # noqa: E402
+
+GENUINE = (
+    "Stayed 2 nights for a wedding. Room was clean but the AC was noisy and the bathroom tap leaked. "
+    "Staff at reception were helpful and quick. Breakfast buffet was average, limited options after 9:30."
+)
+LLM = (
+    "While the property is modestly sized, its thoughtfully designed rooms and attentive service make it "
+    "an excellent choice for travelers seeking comfort without breaking the bank. Additionally, the breakfast "
+    "spread consistently delivers fresh, flavorful options, ensuring a delightful start to every day."
+)
+
+
+class ExtensionApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.client = app.test_client()
+
+    def test_batch_verdicts_and_summary(self):
+        res = self.client.post("/api/analyze_batch", json={
+            "hotel_name": "Test Inn",
+            "reviews": [
+                {"id": "a", "text": GENUINE, "rating": 4},
+                {"id": "b", "text": LLM, "rating": 5},
+                {"id": "c", "text": "nice hotel"},
+            ],
+        })
+        self.assertEqual(res.status_code, 200)
+        data = res.get_json()
+        by_id = {r["id"]: r for r in data["results"]}
+        self.assertEqual(by_id["a"]["prediction"], "real")
+        self.assertEqual(by_id["b"]["prediction"], "fake")
+        self.assertEqual(by_id["c"]["prediction"], "too_short")
+        self.assertNotIn("text", by_id["a"])  # don't echo review text back
+        s = data["summary"]
+        self.assertEqual(s["stats"]["skipped_short"], 1)
+        self.assertEqual(s["ratings"]["genuine_only_avg"], 4.0)
+        self.assertEqual(s["ratings"]["all_reviews_avg"], 4.5)
+
+    def test_batch_validation(self):
+        self.assertEqual(self.client.post("/api/analyze_batch", json={}).status_code, 400)
+        too_many = [{"id": str(i), "text": GENUINE} for i in range(201)]
+        self.assertEqual(self.client.post("/api/analyze_batch", json={"reviews": too_many}).status_code, 413)
+
+    def test_cors_allows_extension_origin_only(self):
+        ok = self.client.post("/api/analyze_batch", json={"reviews": [{"id": "1", "text": GENUINE}]},
+                              headers={"Origin": "chrome-extension://abcdef"})
+        self.assertEqual(ok.headers.get("Access-Control-Allow-Origin"), "chrome-extension://abcdef")
+        bad = self.client.post("/api/analyze_batch", json={"reviews": [{"id": "1", "text": GENUINE}]},
+                               headers={"Origin": "https://evil.example"})
+        self.assertIsNone(bad.headers.get("Access-Control-Allow-Origin"))
+
+    def test_summary_excludes_fake_reviews(self):
+        fake_praise = "The rooftop infinity pool was spectacular and absolutely perfect, amazing pool."
+        s = summarize_hotel([
+            {"text": "The pool was dirty and closed for two days. Staff were rude about it.", "prediction": "real"},
+            {"text": fake_praise, "prediction": "fake"},
+        ], use_llm=False)
+        snippets = " ".join(p for a in s["aspects"] for p in a["top_pro"] + a["top_con"])
+        self.assertNotIn("rooftop", snippets)
+        self.assertEqual(s["verdict_source"], "extractive")
+
+    def test_summarize_endpoint_sanitises_predictions(self):
+        res = self.client.post("/api/summarize", json={"reviews": [
+            {"text": GENUINE, "prediction": "real", "rating": 4},
+            {"text": GENUINE, "prediction": "bogus"},
+        ], "use_llm": False})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.get_json()["stats"]["analyzed"], 1)
+
+    def test_negation_flips_sentiment(self):
+        self.assertGreater(sentence_sentiment("The room was clean and comfortable."), 0)
+        self.assertLess(sentence_sentiment("The bed was not comfortable at all."), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

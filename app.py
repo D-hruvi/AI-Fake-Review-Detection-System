@@ -13,6 +13,7 @@ import pickle
 
 import numpy as np
 from flask import Flask, jsonify, render_template, request
+from flask_cors import CORS
 from scipy.sparse import csr_matrix, hstack
 import shap
 
@@ -25,8 +26,19 @@ from features import (
     is_content_term,
     mask_entities,
 )
+from summarizer import summarize_hotel
 
 app = Flask(__name__)
+# The browser extension calls the API from its background service worker
+# (origin chrome-extension://<id>). Allow extension origins + local dev only.
+CORS(
+    app,
+    resources={r"/api/*": {"origins": [r"chrome-extension://.*", r"moz-extension://.*", r"http://localhost(:\d+)?"]}},
+)
+
+MAX_BATCH = 200
+MAX_REVIEW_CHARS = 5000
+MIN_WORDS = 8
 
 MODEL_DIR = os.path.join(os.path.dirname(__file__), "model_files")
 BUNDLE_PATH = os.path.join(MODEL_DIR, "detector_bundle.pkl")
@@ -172,7 +184,105 @@ def index():
 
 @app.route("/health")
 def health():
-    return jsonify({"status": "ok", "model_version": bundle.get("version", 2)})
+    return jsonify({"status": "ok", "model_version": bundle.get("version", 2), "llm_summary": bool(os.environ.get("GROQ_API_KEY"))})
+
+
+def _compact_reasons(res: dict, k: int = 3) -> list[str]:
+    """Short, human-readable reasons for an in-page tooltip."""
+    reasons = []
+    push_fake = res["prediction"] != "real"
+    for s in res["style_signals"]:
+        if (s["shap"] > 0) == push_fake:
+            reasons.append(f"{s['label']} ({s['value']})")
+    words = res["top_fake_signals"] if push_fake else res["top_real_signals"]
+    if words:
+        reasons.append("Phrases: " + ", ".join(f"'{w['word']}'" for w in words[:3]))
+    return reasons[:k]
+
+
+def _parse_rating(val):
+    try:
+        r = float(val)
+    except (TypeError, ValueError):
+        return None
+    return r if 0 < r <= 5 else None
+
+
+@app.route("/api/analyze_batch", methods=["POST"])
+def analyze_batch():
+    """
+    Body: {"hotel_name": str?, "summarize": bool?, "use_llm": bool?,
+           "reviews": [{"id": str, "text": str, "rating": float?}, ...]}
+    Returns per-review verdicts + an optional trust-weighted hotel summary.
+    """
+    data = request.get_json(silent=True) or {}
+    reviews = data.get("reviews")
+    if not isinstance(reviews, list) or not reviews:
+        return jsonify({"error": "Provide a non-empty 'reviews' list."}), 400
+    if len(reviews) > MAX_BATCH:
+        return jsonify({"error": f"At most {MAX_BATCH} reviews per request."}), 413
+
+    out = []
+    for i, r in enumerate(reviews):
+        if not isinstance(r, dict):
+            continue
+        rid = str(r.get("id", i))
+        text = str(r.get("text") or "").strip()[:MAX_REVIEW_CHARS]
+        rating = _parse_rating(r.get("rating"))
+        if len(text.split()) < MIN_WORDS:
+            out.append({"id": rid, "text": text, "rating": rating, "prediction": "too_short"})
+            continue
+        res = analyze_review(text)
+        out.append({
+            "id": rid,
+            "text": text,
+            "rating": rating,
+            "prediction": res["prediction"],
+            "p_fake": res["p_fake"],
+            "confidence": res["confidence"],
+            "signals_breakdown": res["signals_breakdown"],
+            "reasons": _compact_reasons(res),
+        })
+
+    payload = {"results": [{k: v for k, v in r.items() if k != "text"} for r in out]}
+    if data.get("summarize", True):
+        payload["summary"] = summarize_hotel(
+            out, hotel_name=str(data.get("hotel_name") or "")[:200], use_llm=bool(data.get("use_llm", True))
+        )
+    return jsonify(payload)
+
+
+@app.route("/api/summarize", methods=["POST"])
+def summarize():
+    """
+    Body: {"hotel_name": str?, "use_llm": bool?,
+           "reviews": [{"text": str, "prediction": str, "rating": float?}, ...]}
+    Used by the extension once incremental analysis is done, so reviews loaded
+    lazily (infinite scroll, "load more") are folded into one summary.
+    """
+    data = request.get_json(silent=True) or {}
+    reviews = data.get("reviews")
+    if not isinstance(reviews, list) or not reviews:
+        return jsonify({"error": "Provide a non-empty 'reviews' list."}), 400
+    if len(reviews) > 1000:
+        return jsonify({"error": "At most 1000 reviews per summary."}), 413
+    allowed = {"real", "uncertain", "fake", "too_short"}
+    clean = [
+        {
+            "text": str(r.get("text") or "")[:MAX_REVIEW_CHARS],
+            "prediction": r.get("prediction") if r.get("prediction") in allowed else "too_short",
+            "rating": _parse_rating(r.get("rating")),
+        }
+        for r in reviews
+        if isinstance(r, dict)
+    ]
+    return jsonify(
+        summarize_hotel(
+            clean,
+            hotel_name=str(data.get("hotel_name") or "")[:200],
+            use_llm=bool(data.get("use_llm", False)),
+        )
+    )
 
 
 @app.route("/predict", methods=["POST"])

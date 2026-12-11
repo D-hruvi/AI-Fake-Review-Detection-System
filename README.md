@@ -18,6 +18,21 @@ The updated pipeline (`features.py`, `scripts/train_model.py`, `app.py`, `templa
    - **Meta-Stacker**: Logistic Regression calibrated via 3-fold out-of-fold probabilities, outputting a 3-tier verdict (`real`, `uncertain`, `fake`).
 4. **Faithful SHAP & Span Highlighting**: Combines `TreeExplainer` + exact linear SHAP across both experts and computes exact non-overlapping character `highlight_spans` on the backend.
 
+## Browser extension API (new)
+
+The `review-forensics-extension/` Chrome extension calls two JSON endpoints (CORS-restricted to extension origins and localhost):
+
+| Endpoint | Body | Returns |
+|---|---|---|
+| `POST /api/analyze_batch` | `{"reviews":[{"id","text","rating?"}], "summarize?":true, "hotel_name?"}` (max 200) | per-review `prediction` / `p_fake` / `confidence` / `signals_breakdown` / `reasons`, plus optional `summary` |
+| `POST /api/summarize` | `{"reviews":[{"text","prediction","rating?"}], "hotel_name?", "use_llm?":false}` | trust stats, trust-adjusted rating, aspect breakdown, verdict |
+
+**Summary logic (`summarizer.py`)** only uses reviews the detector trusts: genuine weight 1.0, uncertain 0.4, likely-fake 0. It tags sentences with 10 hotel aspects (cleanliness, staff, location, room, food, value, noise, Wi-Fi, amenities, check-in), scores them with a negation-aware lexicon, and surfaces the strongest pro/con quote per aspect. It also returns:
+- `trust_score` = (genuine + 0.5 × uncertain) / analysed × 100
+- `genuine_only_avg` rating vs `all_reviews_avg`, showing how much fakes inflate the headline score
+
+**Optional AI summary:** set `GROQ_API_KEY` (and optionally `GROQ_MODEL`, default `llama-3.3-70b-versatile`) and the panel shows a "Write AI summary" button. Only genuine reviews go to the LLM. Without a key, the extractive verdict is used.
+
 ## Run locally
 
 ```bash
