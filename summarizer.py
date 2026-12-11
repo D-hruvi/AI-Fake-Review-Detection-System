@@ -49,6 +49,8 @@ NEGATORS = {"not", "no", "never", "n't", "hardly", "barely", "didn't", "wasn't",
 INTENSIFIERS = {"very", "really", "extremely", "super", "so", "too", "quite", "highly"}
 
 SENT_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
+# Split "X was great but Y was bad" into separate opinions so each quote makes one point.
+CLAUSE_SPLIT = re.compile(r",?\s+(?:but|though|although|however|whereas|except)\s+|;\s*|\s+-\s+", re.I)
 TOKEN_RE = re.compile(r"[a-z]+(?:[-'][a-z]+)?")
 
 
@@ -79,11 +81,17 @@ def aspect_breakdown(texts_with_weight):
     stats = defaultdict(lambda: {"pos": 0.0, "neg": 0.0, "mentions": 0, "pros": [], "cons": []})
     for text, w in texts_with_weight:
         seen = set()
-        for sent in SENT_SPLIT.split(text):
-            sent = sent.strip()
+        clauses = [c for sent in SENT_SPLIT.split(text) for c in CLAUSE_SPLIT.split(sent)]
+        for sent in clauses:
+            sent = sent.strip(" ,.")
             if len(sent.split()) < 3:
                 continue
+            sent = re.sub(r"^(?:but|and|so|also|though|plus|then)\s+", "", sent, flags=re.I)
+            sent = sent[0].upper() + sent[1:] + "."
             sc = sentence_sentiment(sent)
+            n_aspects = sum(1 for rx in ASPECT_RE.values() if rx.search(sent))
+            # Quote quality: strong opinion, about one topic, short enough to scan.
+            focus = abs(sc) / n_aspects / (1 + max(0, len(sent.split()) - 16) / 8) if n_aspects else 0
             for aspect, rx in ASPECT_RE.items():
                 if not rx.search(sent):
                     continue
@@ -93,10 +101,10 @@ def aspect_breakdown(texts_with_weight):
                     seen.add(aspect)
                 if sc > 0:
                     st["pos"] += w
-                    st["pros"].append((sc * w, _clean_snippet(sent)))
+                    st["pros"].append((focus * w, _clean_snippet(sent)))
                 elif sc < 0:
                     st["neg"] += w
-                    st["cons"].append((-sc * w, _clean_snippet(sent)))
+                    st["cons"].append((focus * w, _clean_snippet(sent)))
 
     out = []
     for aspect, st in stats.items():
@@ -111,8 +119,8 @@ def aspect_breakdown(texts_with_weight):
             "mentions": st["mentions"],
             "positive_share": round(score, 3),
             "sentiment": "positive" if score >= 0.65 else "negative" if score <= 0.4 else "mixed",
-            "top_pro": _dedupe(pros)[:2],
-            "top_con": _dedupe(cons)[:2],
+            "top_pro": _dedupe(pros)[:3],
+            "top_con": _dedupe(cons)[:3],
         })
     out.sort(key=lambda a: -a["mentions"])
     return out
@@ -134,26 +142,60 @@ def _avg(vals):
 
 
 def build_extractive_verdict(aspects, stats):
+    """Plain-language verdict about what real guests experience (no fake counts)."""
     strengths = [a["aspect"] for a in aspects if a["sentiment"] == "positive" and a["mentions"] >= 2][:3]
     weaknesses = [a["aspect"] for a in aspects if a["sentiment"] == "negative" and a["mentions"] >= 2][:3]
     mixed = [a["aspect"] for a in aspects if a["sentiment"] == "mixed" and a["mentions"] >= 2][:2]
 
     parts = []
     if strengths:
-        parts.append("Genuine guests consistently praise " + _join(strengths) + ".")
+        parts.append("Guests consistently like the " + _join(strengths) + ".")
     if weaknesses:
-        parts.append("Recurring complaints: " + _join(weaknesses) + ".")
+        parts.append("The most common complaints are about " + _join(weaknesses) + ".")
     if mixed:
-        parts.append("Opinions are split on " + _join(mixed) + ".")
+        parts.append("Experiences with " + _join(mixed) + " vary.")
     if not parts:
-        parts.append("Not enough genuine, detailed reviews to identify clear strengths or weaknesses.")
-
-    pct = stats["suspicious_pct"]
-    if pct >= 40:
-        parts.append(f"Caution: {pct:.0f}% of analysed reviews look fake or AI-generated, so the headline rating may be inflated.")
-    elif pct >= 20:
-        parts.append(f"About {pct:.0f}% of analysed reviews look suspicious; weight the genuine ones more.")
+        parts.append("There aren't enough detailed guest reviews yet to say what stands out.")
     return " ".join(parts)
+
+
+def reputation(stats):
+    """Turn the trust score into a level a traveller can act on."""
+    n, t = stats["analyzed"], stats["trust_score"]
+    if n < 5 or t is None:
+        return {"level": "unknown", "label": "Not enough reviews",
+                "message": "Open the full review list and scroll so more reviews can be checked."}
+    if t >= 75:
+        return {"level": "high", "label": "Reliable",
+                "message": "The reviews look authentic. You can trust the rating."}
+    if t >= 55:
+        return {"level": "medium", "label": "Somewhat reliable",
+                "message": "Some reviews look unreliable, so the rating may be a little inflated."}
+    return {"level": "low", "label": "Questionable",
+            "message": "Many reviews look unreliable. Rely on the real-guest rating and complaints below."}
+
+
+def highlights(aspects, k=3):
+    """Top things guests love / complain about, ranked by how many guests agree, one quote each."""
+    used = set()
+
+    def pick(cands, quotes_key):
+        out = []
+        for a, _ in cands:
+            q = next((q for q in a[quotes_key] if q not in used), None)
+            if not q:
+                continue
+            used.add(q)
+            out.append({"aspect": a["aspect"], "quote": q})
+            if len(out) == k:
+                break
+        return out
+
+    love_c = sorted(((a, a["positive_share"] * a["mentions"]) for a in aspects if a["sentiment"] == "positive"),
+                    key=lambda x: -x[1])
+    comp_c = sorted(((a, (1 - a["positive_share"]) * a["mentions"]) for a in aspects if a["sentiment"] in ("negative", "mixed")),
+                    key=lambda x: -x[1])
+    return {"loves": pick(love_c, "top_pro"), "complaints": pick(comp_c, "top_con")}
 
 
 def _join(items):
@@ -170,8 +212,8 @@ def llm_summary(hotel_name: str, genuine_texts, aspects) -> str | None:
     corpus = "\n".join(f"- {_clean_snippet(t, 600)}" for t in genuine_texts[:40])
     prompt = (
         f"You are summarising verified-genuine guest reviews for the hotel '{hotel_name or 'this hotel'}'. "
-        "Write a neutral 3-4 sentence summary for a traveller deciding whether to book: "
-        "main strengths, main weaknesses, and who the hotel suits. Use only facts in the reviews; "
+        "Write a neutral 2-3 sentence summary for a traveller deciding whether to book: "
+        "main strengths, main weaknesses, and who the hotel suits. Plain, simple English. Use only facts in the reviews; "
         "do not invent amenities. No marketing language.\n\nReviews:\n" + corpus
     )
     body = json.dumps({
@@ -231,6 +273,8 @@ def summarize_hotel(results, hotel_name: str = "", use_llm: bool = True) -> dict
 
     return {
         "hotel_name": hotel_name,
+        "reputation": reputation(stats),
+        "highlights": highlights(aspects),
         "stats": stats,
         "ratings": ratings,
         "aspects": aspects,

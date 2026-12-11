@@ -20,15 +20,16 @@ The updated pipeline (`features.py`, `scripts/train_model.py`, `app.py`, `templa
 
 ## Browser extension API (new)
 
-The `review-forensics-extension/` Chrome extension calls two JSON endpoints (CORS-restricted to extension origins and localhost):
+The `review-forensics-extension/` Chrome extension shows travellers an aggregate **reputation** (Reliable / Somewhat reliable / Questionable) and what real guests experience. It never labels individual reviews. It calls two JSON endpoints (CORS-restricted to extension origins and localhost):
 
 | Endpoint | Body | Returns |
 |---|---|---|
 | `POST /api/analyze_batch` | `{"reviews":[{"id","text","rating?"}], "summarize?":true, "hotel_name?"}` (max 200) | per-review `prediction` / `p_fake` / `confidence` / `signals_breakdown` / `reasons`, plus optional `summary` |
-| `POST /api/summarize` | `{"reviews":[{"text","prediction","rating?"}], "hotel_name?", "use_llm?":false}` | trust stats, trust-adjusted rating, aspect breakdown, verdict |
+| `POST /api/summarize` | `{"reviews":[{"text","prediction","rating?"}], "hotel_name?", "use_llm?":false}` | `reputation` (level/label/message), `highlights` (loves/complaints with quotes), real-guest rating, aspect breakdown, verdict |
 
 **Summary logic (`summarizer.py`)** only uses reviews the detector trusts: genuine weight 1.0, uncertain 0.4, likely-fake 0. It tags sentences with 10 hotel aspects (cleanliness, staff, location, room, food, value, noise, Wi-Fi, amenities, check-in), scores them with a negation-aware lexicon, and surfaces the strongest pro/con quote per aspect. It also returns:
-- `trust_score` = (genuine + 0.5 × uncertain) / analysed × 100
+- `trust_score` = (genuine + 0.5 × uncertain) / analysed × 100, mapped to a reputation level: ≥75 Reliable, 55–74 Somewhat reliable, <55 Questionable, <5 reviews Not enough reviews
+- `highlights`: reviews are split at but/though so each quote makes one point, and topics are ranked by how many guests agree
 - `genuine_only_avg` rating vs `all_reviews_avg`, showing how much fakes inflate the headline score
 
 **Optional AI summary:** set `GROQ_API_KEY` (and optionally `GROQ_MODEL`, default `llama-3.3-70b-versatile`) and the panel shows a "Write AI summary" button. Only genuine reviews go to the LLM. Without a key, the extractive verdict is used.

@@ -1,11 +1,11 @@
-const DEFAULTS = { apiBase: "http://localhost:5001", autoScan: true, hideFakes: false, autoExpand: true };
+const DEFAULTS = { apiBase: "http://localhost:5001", autoScan: true, autoExpand: true };
 const $ = (id) => document.getElementById(id);
 const BUILTIN = [/^http:\/\/(localhost|127\.0\.0\.1):5001$/, /^https:\/\/[^/]+\.onrender\.com$/];
 
 async function load() {
   const s = { ...DEFAULTS, ...(await chrome.storage.sync.get(Object.keys(DEFAULTS))) };
   $("apiBase").value = s.apiBase;
-  for (const k of ["autoScan", "hideFakes", "autoExpand"]) $(k).checked = s[k];
+  for (const k of ["autoScan", "autoExpand"]) $(k).checked = s[k];
   const { pickedSelectors = {} } = await chrome.storage.local.get("pickedSelectors");
   const rows = Object.entries(pickedSelectors);
   $("picked").innerHTML = rows.length
@@ -29,10 +29,10 @@ $("save").onclick = async () => {
     const granted = await chrome.permissions.request({ origins: [origin + "/*"] });
     if (!granted) { msg.textContent = "Permission for that host was declined."; msg.style.color = "#a3402c"; return; }
   }
-  await chrome.storage.sync.set({ apiBase, autoScan: $("autoScan").checked, hideFakes: $("hideFakes").checked, autoExpand: $("autoExpand").checked });
+  await chrome.storage.sync.set({ apiBase, autoScan: $("autoScan").checked, autoExpand: $("autoExpand").checked });
   chrome.runtime.sendMessage({ type: "health" }, (r) => {
     msg.style.color = r?.ok ? "#2f5d43" : "#a3402c";
-    msg.textContent = r?.ok ? "Saved · API reachable" : `Saved · ${r?.error || "API unreachable"}`;
+    msg.textContent = r?.ok ? "Saved · server reachable" : `Saved · ${r?.error || "server unreachable"}`;
   });
 };
 

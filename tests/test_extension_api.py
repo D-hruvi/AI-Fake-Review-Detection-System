@@ -76,6 +76,21 @@ class ExtensionApiTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.get_json()["stats"]["analyzed"], 1)
 
+    def test_reputation_levels_and_no_fake_counts_in_verdict(self):
+        real = {"text": GENUINE, "prediction": "real"}
+        fake = {"text": LLM, "prediction": "fake"}
+        self.assertEqual(summarize_hotel([real] * 2, use_llm=False)["reputation"]["level"], "unknown")
+        self.assertEqual(summarize_hotel([real] * 9 + [fake], use_llm=False)["reputation"]["level"], "high")
+        self.assertEqual(summarize_hotel([real] * 6 + [fake] * 4, use_llm=False)["reputation"]["level"], "medium")
+        low = summarize_hotel([real] * 3 + [fake] * 7, use_llm=False)
+        self.assertEqual(low["reputation"]["level"], "low")
+        self.assertNotIn("%", low["verdict"])  # customers see reputation, not fake percentages
+
+    def test_highlights_have_quotes(self):
+        s = summarize_hotel([{"text": GENUINE, "prediction": "real"}] * 3, use_llm=False)
+        for h in s["highlights"]["loves"] + s["highlights"]["complaints"]:
+            self.assertTrue(h["aspect"] and h["quote"])
+
     def test_negation_flips_sentiment(self):
         self.assertGreater(sentence_sentiment("The room was clean and comfortable."), 0)
         self.assertLess(sentence_sentiment("The bed was not comfortable at all."), 0)

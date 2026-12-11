@@ -26,9 +26,9 @@ async function refresh() {
     const s = await chrome.tabs.sendMessage(tab.id, { type: "rf:status" });
     if (!s?.activated) $("pageInfo").textContent = "Not scanned yet on this page.";
     else if (s.status === "error") $("pageInfo").textContent = s.error;
-    else if (s.stats) $("pageInfo").innerHTML =
-      `<b>Trust ${s.trust}/100</b> · ${s.stats.genuine} genuine, ${s.stats.uncertain} mixed, <span style="color:#a3402c">${s.stats.fake} likely fake</span>`;
-    else $("pageInfo").textContent = `${s.count} reviews found · ${s.status}`;
+    else if (s.reputation) $("pageInfo").innerHTML =
+      `Reputation: <b>${s.reputation.label}</b>${s.rating != null ? ` · ${s.rating}★ from real guests` : ""}`;
+    else $("pageInfo").textContent = "Checking reviews…";
   } catch {
     $("pageInfo").textContent = "Not scanned yet on this page.";
   }
@@ -38,10 +38,10 @@ chrome.runtime.sendMessage({ type: "health" }, (r) => {
   const el = $("api");
   if (r?.ok) {
     el.className = "api ok";
-    $("apiText").textContent = `Detector online · model v${r.health.model_version}${r.health.llm_summary ? " · AI summary on" : ""}`;
+    $("apiText").textContent = "Review checker online";
   } else {
     el.className = "api bad";
-    $("apiText").textContent = (r?.error || "Detector API unreachable") + " — check Settings.";
+    $("apiText").textContent = "Review checker offline. Check Settings.";
   }
 });
 

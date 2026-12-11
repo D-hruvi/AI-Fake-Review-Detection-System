@@ -2,7 +2,7 @@
 // All network calls to the detector API happen here: extension host permissions
 // bypass the host page's CORS/CSP, and results are cached by review-text hash.
 
-const DEFAULTS = { apiBase: "http://localhost:5001", autoScan: true, hideFakes: false, autoExpand: true };
+const DEFAULTS = { apiBase: "http://localhost:5001", autoScan: true, autoExpand: true };
 const CHUNK = 100;
 const cache = new Map(); // hash -> result (survives while the worker is alive)
 
