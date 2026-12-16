@@ -89,7 +89,9 @@ def aspect_breakdown(texts_with_weight):
             if len(sent.split()) < 4:  # too short to be a useful quote
                 continue
             sent = re.sub(r"^(?:but|and|so|also|though|plus|then)\s+", "", sent, flags=re.I)
-            sent = sent[0].upper() + sent[1:] + "."
+            sent = sent[0].upper() + sent[1:]
+            if not re.search(r"[.!?…]$", sent):
+                sent += "."
             sc = sentence_sentiment(sent)
             n_aspects = sum(1 for rx in ASPECT_RE.values() if rx.search(sent))
             # Quote quality: strong opinion, about one topic, short enough to scan.

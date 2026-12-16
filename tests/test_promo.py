@@ -57,5 +57,13 @@ class PromoInSummaryTest(unittest.TestCase):
         self.assertEqual(s["ratings"]["genuine_only_avg"], 4.0)  # the 5-star promo reviews are left out
 
 
+class QuotePunctuationTest(unittest.TestCase):
+    def test_no_full_stop_after_exclamation(self):
+        from summarizer import aspect_breakdown
+        quotes = [q for a in aspect_breakdown([("The hospitality and the staff were worth it!!", 1.0)])
+                  for q in a["top_pro"]]
+        self.assertTrue(quotes)
+        self.assertFalse(any(q.endswith("!.") for q in quotes), quotes)
+
 if __name__ == "__main__":
     unittest.main()

@@ -28,6 +28,9 @@
       body: ['.reviewText'],
       title: ['.userRvs__itemHdr p'],
       rating: ['.userRvs__rtng'],
+      siteRating: ['.ovrlRating__rating'],
+      siteCount: ['.ovrlRating__subTitle', '[class*="ovrlRating"] .lowText'],
+      pagination: '#detpg_review_ratings_pagination',
       hotelName: ['h1', '[id*="hotelName" i]', '[class*="hotelName" i]', '[data-testid*="hotel-name" i]'],
     },
   };
@@ -40,6 +43,7 @@
   const isReplyEl = (el) => REPLY_CLASS.test(typeof el.className === "string" ? el.className : "");
   const UI_NOISE = /^(read|show|view|see)\s*(more|less|all)\b|^helpful|^report|^reply|^share/i;
 
+  const endSentence = (s) => (/[.!?…]$/.test(s) ? s : s + ".");
   const words = (s) => (s || "").trim().split(/\s+/).filter(Boolean).length;
   const visible = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
   const isOurs = (el) => !!el.closest(`[${UI_ATTR}]`);
@@ -167,7 +171,7 @@
       && /\s[a-z]/.test(b.text) // has a lowercase word -> a sentence-like title, not a reviewer's name
       && !/\b(ago|guest|traveller|traveler|couple|family|solo|business)\b/i.test(b.text)
       && (blocks[0].el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_PRECEDING));
-    if (title && !body.startsWith(title.text) && words(body) < 400) body = `${title.text.replace(/[.!?]?$/, ".")} ${body}`;
+    if (title && !body.startsWith(title.text) && words(body) < 400) body = `${endSentence(title.text)} ${body}`;
     return body;
   }
 
@@ -190,7 +194,7 @@
       let text = (bodyEl.innerText || "").replace(/\s+/g, " ").trim();
       const title = (firstIn(card, a.title)?.innerText || "").replace(/\s+/g, " ").trim();
       if (title && words(title) <= 14 && !text.toLowerCase().startsWith(title.toLowerCase())) {
-        text = `${title.replace(/[.!?]?$/, ".")} ${text}`;
+        text = `${endSentence(title)} ${text}`;
       }
       const r = parseFloat(firstIn(card, a.rating)?.textContent);
       const rating = r >= 1 && r <= 5 ? r : findRating(card);
@@ -215,6 +219,40 @@
     }
     if (clicked) await new Promise((r) => setTimeout(r, 400));
     return clicked;
+  }
+
+  // The site's own headline rating and rating count, shown next to ours for comparison.
+  function getSiteRating() {
+    const a = adapter();
+    const num = (sels, re) => {
+      for (const sel of sels || []) {
+        const m = (document.querySelector(sel)?.textContent || "").replace(/,/g, "").match(re);
+        if (m) return parseFloat(m[1]);
+      }
+      return null;
+    };
+    const rating = num(a?.siteRating, /^\s*(\d(?:\.\d)?)\s*$/);
+    const count = num(a?.siteCount, /(\d+)\s*ratings?/i);
+    return { rating: rating >= 1 && rating <= 5 ? rating : null, count };
+  }
+
+  // Review pagination, clicked the way a person would (one page at a time).
+  function currentPage() {
+    const pg = document.querySelector(adapter()?.pagination || "#none");
+    return parseInt(pg?.querySelector("a.active")?.textContent, 10) || null;
+  }
+
+  function goToPage(target) {
+    const pg = document.querySelector(adapter()?.pagination || "#none");
+    if (!pg) return false;
+    const links = [...pg.querySelectorAll("a")];
+    const exact = links.find((l) => l.textContent.trim() === String(target));
+    const cur = currentPage();
+    const step = cur != null && target === cur + 1 ? links.find((l) => l.textContent.trim() === "⟩") : null;
+    const el = exact || step;
+    if (!el) return false;
+    el.click();
+    return true;
   }
 
   function getHotelName() {
@@ -315,5 +353,5 @@
     await chrome.storage.local.set({ pickedSelectors });
   }
 
-  window.RFScraper = { findReviewCards, extractReview, expandTruncated, getHotelName, startPicker, clearPicked, UI_ATTR, MIN_WORDS };
+  window.RFScraper = { findReviewCards, extractReview, expandTruncated, getHotelName, getSiteRating, currentPage, goToPage, startPicker, clearPicked, UI_ATTR, MIN_WORDS };
 })();
