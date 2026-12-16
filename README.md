@@ -13,13 +13,33 @@ Flask app serving an entity-debiased Dual-Expert ensemble for **hotel reviews**,
 Using two different generators (GPT-4 and Claude) for the LLM expert reduces single-generator overfitting.
 
 ## How the model works
-1. **Entity debiasing**: masks known city/hotel/platform names (Chicago hotels, the 10 MAiDE-up cities, booking platforms) before TF-IDF, and excludes hotel topic nouns ("room", "lobby", "breakfast") from the vocabulary, so the model learns *how* a review is written rather than *what* it mentions.
-2. **23 length-invariant stylometric & AI-pattern features**: sentence burstiness (`sent_len_cv`, short/long ratios), proper-noun-stripped word complexity, Herdan's lexical diversity, participial clause framing (`, making / offering ...`), balanced concessions (`While ..., ...`), promotional/AI clichés, discourse adverbs, superlative-to-contrast imbalance, contractions, and pronouns.
-3. **Dual-Expert Calibrated Stacker**:
-   - **Expert 1 (Traditional deception)**: XGBoost + Logistic Regression on TF-IDF + stylometry, trained on Ott truthful vs deceptive.
-   - **Expert 2 (Modern LLM style)**: XGBoost + Logistic Regression on 17 pure-stylometry features, trained on real hotel reviews (Ott + MAiDE-up) vs LLM fakes (GPT-4 + Claude).
-   - **Meta-Stacker**: Logistic Regression calibrated on 3-fold out-of-fold probabilities, outputting a 3-tier verdict (`real`, `uncertain`, `fake`).
-4. **Faithful SHAP & span highlighting**: `TreeExplainer` + exact linear SHAP across both experts, with exact non-overlapping character `highlight_spans` computed on the backend.
+1. **Entity debiasing**: city/hotel/platform names (Chicago hotels, the 10 MAiDE-up cities, booking platforms) are masked before TF-IDF and excluded from the vocabulary, so the model learns *how* a review is written rather than *which hotel* it mentions.
+2. **Expert 1 (human-written deception)**: TF-IDF unigrams+bigrams with a vocabulary built from Ott only, keeping hotel topic words and pronouns (concrete details and self-focus are the classic deception cues). Logistic Regression-led blend (0.85 LR / 0.15 XGBoost). Trained on words only; style is Expert 2's job (adding style features here dropped Ott CV accuracy from 88% to 83%).
+3. **Expert 2 (modern LLM style)**: XGBoost + LR on 17 length-invariant stylometric features (burstiness, participial clauses, concession openers, clichés, discourse adverbs, hype-to-tradeoff ratio…). Deliberately **no word features**: they raised GPT-4 recall but dropped recall on an unseen generator (Claude) from 62% to 26%, i.e. they memorise one model's vocabulary.
+4. **Calibrated stacker**: LR on 3-fold out-of-fold expert probabilities.
+5. **Decision cut-offs chosen on validation data** so at most ~5% of real reviews are counted as fake (currently fake ≥ 0.81, real ≤ 0.61, uncertain in between), stored in the bundle and read by `app.py`.
+6. **Reputation levels calibrated on simulated hotels** (30 held-out reviews each, known fake share): Reliable ≥ 82, Questionable < 65.
+7. **Faithful SHAP & span highlighting**: `TreeExplainer` + exact linear SHAP across both experts, blended with the same weights as the prediction.
+
+## Results (held-out test sets, never used for training or tuning)
+
+| Test | Accuracy | AUC |
+|---|---|---|
+| Ott: truthful vs human-written fakes | 84.4% | 0.932 |
+| MAiDE-up: real vs GPT-4 fakes | 86.0% | 0.919 |
+| Ott truthful vs held-out Claude fakes | 85.4% | 0.933 |
+
+At the product cut-off: **3.1% / 3.9%** of real reviews (Ott / Booking-style) are counted as fake; 66% / 62% / 51% of human / GPT-4 / Claude fakes are flagged outright, with most of the rest landing in "uncertain".
+
+Hotel-level reputation (simulated hotels of 30 reviews):
+
+| Fake share | Trust score | Reputation shown |
+|---|---|---|
+| 0% | ~93 | Reliable 99% |
+| 10% | ~86 | Reliable 81% |
+| 30% | ~73 | Somewhat reliable 92% |
+| 50% | ~61 | Questionable 75% |
+| 70% | ~48 | Questionable 99% |
 
 ## Browser extension API (new)
 

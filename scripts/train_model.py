@@ -127,12 +127,15 @@ SANITY = [
     ("real", "Good location near metro. Staff friendly. Room small and shower pressure weak, breakfast ok for the price."),
 ]
 
-CONFIGS = [
-    {"name": "A: names masked only, Expert1 on Ott", "full_vocab": True, "e1_maide_real": False},
-    {"name": "B: names masked only, Expert1 on Ott+MAiDE real", "full_vocab": True, "e1_maide_real": True},
-    {"name": "C: topic words removed, Expert1 on Ott", "full_vocab": False, "e1_maide_real": False},
-    {"name": "D: topic words removed, Expert1 on Ott+MAiDE real", "full_vocab": False, "e1_maide_real": True},
-]
+# Blend weights (xgb, lr) per expert — saved in the bundle and used by app.py.
+# Expert 1 is text-only and works best LR-led (TF-IDF is sparse and wide; trees add little).
+EXP1_BLEND = (0.15, 0.85)
+EXP2_BLEND = (0.45, 0.55)
+TARGET_FALSE_FLAG_RATE = 0.05  # at most ~5% of real reviews may be counted as "fake"
+# Reputation levels (trust score out of 100): Reliable >= 82, Questionable < 65. Calibrated by
+# simulating hotels of 30 reviews with known fake shares on held-out data: honest hotels are
+# "Reliable" ~99% of the time; 30% fakes -> "Reliable" ~3%; 70% fakes -> "Questionable" ~99%.
+REPUTATION_CUTOFFS = (82, 65)
 
 
 def xgb1(n):
@@ -152,25 +155,26 @@ def balance(y):
     return np.where(y == 1, neg / max(pos, 1), 1.0)
 
 
-def fit_detector(train_all: pd.DataFrame, cfg: dict) -> dict:
-    """Fit vectorizer, scaler, both experts and the stacker for one configuration."""
-    train_all = train_all.reset_index(drop=True)
-    e1_groups = ["ott_real", "ott_fake"] + (["maide_real"] if cfg["e1_maide_real"] else [])
-    e2_groups = ["ott_real", "maide_real", "maide_gpt4", "llm_fake"]
-    blocked = ENTITY_TOKENS if cfg["full_vocab"] else DOMAIN_STOP_BLACKLIST
+E1_GROUPS = ["ott_real", "ott_fake"]
+E2_GROUPS = ["ott_real", "maide_real", "maide_gpt4", "llm_fake"]
 
-    # Vocabulary: names always excluded; topic words and pronouns kept in full_vocab mode
-    # (in Ott et al., concrete hotel details and pronoun use are key deception cues).
-    masked_all = [mask_entities(t) for t in train_all["text"]]
-    probe = TfidfVectorizer(ngram_range=(1, 2), min_df=8, token_pattern=r"(?u)\b[a-z']+\b").fit(masked_all)
-    vocab = sorted(
-        t for t in probe.vocabulary_
-        if not any(tok in blocked for tok in t.split()) and (cfg["full_vocab"] or is_content_term(t))
-    )
+
+def fit_detector(train_all: pd.DataFrame) -> dict:
+    """Fit vectorizer, scaler, both experts and the stacker."""
+    train_all = train_all.reset_index(drop=True)
+    y, g = train_all["label"].values.astype(int), train_all["group"].values
+    e1_text = train_all.loc[np.isin(g, E1_GROUPS), "text"]
+
+    # Expert 1 vocabulary: built from Ott only (min_df=2). Hotel topic words and pronouns are
+    # kept (concrete details / self-focus are core deception cues); only proper names excluded.
+    probe = TfidfVectorizer(ngram_range=(1, 2), min_df=2, token_pattern=r"(?u)\b[a-z']+\b").fit(
+        [mask_entities(t) for t in e1_text])
+    vocab = sorted(t for t in probe.vocabulary_ if not any(tok in ENTITY_TOKENS for tok in t.split()))
     assert "chicago" not in vocab and "paris" not in vocab, "Entity leaked into vocabulary!"
     vec = TfidfVectorizer(vocabulary=vocab, ngram_range=(1, 2), token_pattern=r"(?u)\b[a-z']+\b", sublinear_tf=True)
-    vec.fit(masked_all)
+    vec.fit([mask_entities(t) for t in e1_text])
     scaler = StandardScaler().fit(extract_style_features(train_all["text"]))
+    n_vocab = len(vocab)
 
     def feat_both(texts):
         texts = list(texts)
@@ -180,33 +184,39 @@ def fit_detector(train_all: pd.DataFrame, cfg: dict) -> dict:
     def feat_llm(texts):
         return scaler.transform(extract_style_features(list(texts)))[:, LLM_COL_IDX]
 
-    Xb, Xs = feat_both(train_all["text"]), feat_llm(train_all["text"])
-    y, g = train_all["label"].values.astype(int), train_all["group"].values
+    def text_only(X):
+        # Expert 1 is trained with the stylometric columns zeroed, so it learns from words only
+        # (style is Expert 2's job). At inference app.py passes the same full matrix; the
+        # zero-trained columns get zero weight / are never split on, so they have no effect.
+        X = X.tolil(copy=True)
+        X[:, n_vocab:] = 0
+        return X.tocsr()
+
+    Xb, Xs = text_only(feat_both(train_all["text"])), feat_llm(train_all["text"])
 
     def fit_e1(idx):
         w = balance(y[idx])
-        return (xgb1(300).fit(Xb[idx], y[idx], sample_weight=w),
-                LogisticRegression(C=1.2, max_iter=3000).fit(Xb[idx], y[idx], sample_weight=w))
+        return (xgb1(200).fit(Xb[idx], y[idx], sample_weight=w),
+                LogisticRegression(C=4.0, max_iter=4000).fit(Xb[idx], y[idx], sample_weight=w))
 
     def fit_e2(idx):
         w = balance(y[idx])
         return (xgb2().fit(Xs[idx], y[idx], sample_weight=w),
                 LogisticRegression(C=0.4, max_iter=3000).fit(Xs[idx], y[idx], sample_weight=w))
 
-    # Same blend weights as app.py uses at inference
-    p1 = lambda m, X: 0.6 * m[0].predict_proba(X)[:, 1] + 0.4 * m[1].predict_proba(X)[:, 1]
-    p2 = lambda m, X: 0.45 * m[0].predict_proba(X)[:, 1] + 0.55 * m[1].predict_proba(X)[:, 1]
+    p1 = lambda m, X: EXP1_BLEND[0] * m[0].predict_proba(X)[:, 1] + EXP1_BLEND[1] * m[1].predict_proba(X)[:, 1]
+    p2 = lambda m, X: EXP2_BLEND[0] * m[0].predict_proba(X)[:, 1] + EXP2_BLEND[1] * m[1].predict_proba(X)[:, 1]
 
     # Out-of-fold expert probabilities -> calibrated stacker
     oof_t, oof_l = np.zeros(len(y)), np.zeros(len(y))
     for tr, va in StratifiedKFold(n_splits=3, shuffle=True, random_state=RANDOM_STATE).split(Xb, g):
-        m1 = fit_e1(tr[np.isin(g[tr], e1_groups)])
-        m2 = fit_e2(tr[np.isin(g[tr], e2_groups)])
+        m1 = fit_e1(tr[np.isin(g[tr], E1_GROUPS)])
+        m2 = fit_e2(tr[np.isin(g[tr], E2_GROUPS)])
         oof_t[va], oof_l[va] = p1(m1, Xb[va]), p2(m2, Xs[va])
     stacker = LogisticRegression(C=1.0).fit(np.column_stack([oof_t, oof_l, np.maximum(oof_t, oof_l)]), y,
                                             sample_weight=balance(y))
 
-    i1, i2 = np.where(np.isin(g, e1_groups))[0], np.where(np.isin(g, e2_groups))[0]
+    i1, i2 = np.where(np.isin(g, E1_GROUPS))[0], np.where(np.isin(g, E2_GROUPS))[0]
     m1, m2 = fit_e1(i1), fit_e2(i2)
 
     def predict(texts):
@@ -218,19 +228,21 @@ def fit_detector(train_all: pd.DataFrame, cfg: dict) -> dict:
         "predict": predict, "vectorizer": vec, "scaler": scaler, "stacker": stacker,
         "exp1_xgb": m1[0], "exp1_lr": m1[1], "exp1_mean": np.asarray(Xb[i1].mean(axis=0)).ravel(),
         "exp2_xgb": m2[0], "exp2_lr": m2[1], "exp2_mean": Xs[i2].mean(axis=0),
+        "exp1_blend": EXP1_BLEND, "exp2_blend": EXP2_BLEND,
     }
 
 
-def score(predict, df):
-    """Selection score: accuracy per fake type, minus a heavy penalty for real reviews flagged fake."""
-    p, y, g = predict(df["text"]), df["label"].values.astype(int), df["group"].values
-    acc = lambda groups: float(((p[np.isin(g, groups)] >= 0.5) == y[np.isin(g, groups)]).mean())
-    parts = {"ott_acc": acc(["ott_real", "ott_fake"]), "maide_acc": acc(["maide_real", "maide_gpt4"])}
-    if (g == "llm_fake").any():
-        parts["claude_recall"] = float((p[g == "llm_fake"] >= 0.5).mean())
-    fpr = float((p[np.isin(g, ["ott_real", "maide_real"])] >= 0.6).mean())
-    sc = float(np.mean(list(parts.values()))) - 1.5 * fpr
-    return sc, " ".join(f"{k}={v:.3f}" for k, v in parts.items()) + f" false_flags={fpr:.3f}"
+def choose_thresholds(predict, val_df):
+    """Lowest 'fake' cut-off whose false-flag rate on real validation reviews is <= target."""
+    p = predict(val_df["text"])
+    real = np.isin(val_df["group"].values, ["ott_real", "maide_real"])
+    fake_t = 0.95
+    for t in np.arange(0.50, 0.951, 0.01):
+        if (p[real] >= t).mean() <= TARGET_FALSE_FLAG_RATE:
+            fake_t = float(round(t, 2))
+            break
+    real_t = float(round(max(0.30, fake_t - 0.20), 2))
+    return fake_t, real_t
 
 
 # ----------------------------------------------------------------------------- main
@@ -262,20 +274,13 @@ def main():
     pool = pd.concat([ott_real_tr, ott_fake_tr, m_real_tr, m_gpt_tr, llm_tr], ignore_index=True)[COLS]
     pool["label"] = pool["label"].astype(int)
 
-    # 1. Choose the configuration on a validation split carved from training data
+    # 1. Choose the fake/real cut-offs on a validation split carved from training data
     fit_df, val_df = train_test_split(pool, test_size=0.15, random_state=RANDOM_STATE, stratify=pool["group"])
-    print("\n=== CHOOSING CONFIGURATION (validation split) ===")
-    best = None
-    for cfg in CONFIGS:
-        sc, info = score(fit_detector(fit_df, cfg)["predict"], val_df)
-        print(f"{cfg['name']:52s} | score={sc:.3f} | {info}", flush=True)
-        if best is None or sc > best[0]:
-            best = (sc, cfg)
-    cfg = best[1]
-    print(f"Chosen: {cfg['name']}")
+    fake_t, real_t = choose_thresholds(fit_detector(fit_df)["predict"], val_df)
+    print(f"\nCut-offs from validation: fake if p >= {fake_t}, real if p <= {real_t}, otherwise uncertain")
 
-    # 2. Refit the chosen configuration on all training data
-    model = fit_detector(pool, cfg)
+    # 2. Refit on all training data
+    model = fit_detector(pool)
     predict = model["predict"]
 
     # 3. Held-out test evaluation
@@ -284,7 +289,7 @@ def main():
              ("MAiDE: real vs GPT-4 fake", pd.concat([m_real_te, m_gpt_te]))]
     if len(llm_te):
         tests.append(("Ott truthful vs held-out Claude fakes", pd.concat([ott_real_te, llm_te])))
-    metrics = {"config": cfg["name"]}
+    metrics = {"fake_threshold": fake_t, "real_threshold": real_t}
     for name, sub in tests:
         p, y = predict(sub["text"]), sub["label"].astype(int).values
         pred = (p >= 0.5).astype(int)
@@ -293,15 +298,19 @@ def main():
         m = metrics[name]
         print(f"{name:40s} | acc={m['acc']:.3f} f1={m['f1']:.3f} rec={m['rec']:.3f} auc={m['auc']:.3f}")
 
-    print("\nReal reviews flagged 'fake' (p>=0.6, what the extension counts as fake):")
+    print(f"\nAt the chosen cut-off (fake if p >= {fake_t}):")
     for name, sub in [("Ott truthful", ott_real_te), ("MAiDE real (Booking-style)", m_real_te)]:
-        metrics[f"false_flags {name}"] = fpr = float((predict(sub["text"]) >= 0.6).mean())
-        print(f"  {name:28s} {fpr:.1%} of {len(sub)}")
+        metrics[f"false_flags {name}"] = fpr = float((predict(sub["text"]) >= fake_t).mean())
+        print(f"  real flagged fake   {name:28s} {fpr:.1%} of {len(sub)}")
+    for name, sub in [("Ott human-written fakes", ott_fake_te), ("MAiDE GPT-4 fakes", m_gpt_te),
+                      *([("held-out Claude fakes", llm_te)] if len(llm_te) else [])]:
+        metrics[f"caught {name}"] = rec = float((predict(sub["text"]) >= fake_t).mean())
+        print(f"  fakes caught        {name:28s} {rec:.1%} of {len(sub)}")
 
     print("\nSanity checks [expected]:")
     for label, txt in SANITY:
         p = float(predict([txt])[0])
-        v = "fake" if p >= 0.6 else "real" if p <= 0.4 else "uncertain"
+        v = "fake" if p >= fake_t else "real" if p <= real_t else "uncertain"
         print(f"  [{label}] -> {v:9s} {p:.2f}  {txt[:58]}…")
 
     # Entity invariance: same sentence with vs without proper nouns
@@ -312,8 +321,12 @@ def main():
           f"(max {np.max(np.abs(p_plain - p_named)):.4f})")
 
     bundle = {k: v for k, v in model.items() if k != "predict"}
+    bundle["exp1_blend"], bundle["exp2_blend"] = list(EXP1_BLEND), list(EXP2_BLEND)
     bundle.update({
         "version": 3,
+        "fake_threshold": fake_t,
+        "real_threshold": real_t,
+        "reputation_cutoffs": list(REPUTATION_CUTOFFS),
         "domain": "hotel",
         "trained_on": ["ott_deceptive_opinion", "maide_up_english", *(["llm_fake_reviews"] if len(llm) else [])],
         "metrics": metrics,

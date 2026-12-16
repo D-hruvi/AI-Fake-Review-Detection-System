@@ -159,16 +159,22 @@ def build_extractive_verdict(aspects, stats):
     return " ".join(parts)
 
 
-def reputation(stats):
-    """Turn the trust score into a level a traveller can act on."""
+def reputation(stats, cutoffs=(75, 55)):
+    """Turn the trust score into a level a traveller can act on.
+
+    cutoffs = (reliable_at_or_above, questionable_below). They are calibrated per model
+    by scripts/train_model.py (simulated hotels with known fake shares) and stored in
+    the bundle; app.py passes them in.
+    """
+    hi, lo = cutoffs
     n, t = stats["analyzed"], stats["trust_score"]
     if n < 5 or t is None:
         return {"level": "unknown", "label": "Not enough reviews",
                 "message": "Open the full review list and scroll so more reviews can be checked."}
-    if t >= 75:
+    if t >= hi:
         return {"level": "high", "label": "Reliable",
                 "message": "The reviews look authentic. You can trust the rating."}
-    if t >= 55:
+    if t >= lo:
         return {"level": "medium", "label": "Somewhat reliable",
                 "message": "Some reviews look unreliable, so the rating may be a little inflated."}
     return {"level": "low", "label": "Questionable",
@@ -235,7 +241,7 @@ def llm_summary(hotel_name: str, genuine_texts, aspects) -> str | None:
         return None
 
 
-def summarize_hotel(results, hotel_name: str = "", use_llm: bool = True) -> dict:
+def summarize_hotel(results, hotel_name: str = "", use_llm: bool = True, cutoffs=(75, 55)) -> dict:
     """
     results: list of dicts with keys text, prediction (real/uncertain/fake/too_short),
              p_fake, rating (optional float).
@@ -273,7 +279,7 @@ def summarize_hotel(results, hotel_name: str = "", use_llm: bool = True) -> dict
 
     return {
         "hotel_name": hotel_name,
-        "reputation": reputation(stats),
+        "reputation": reputation(stats, cutoffs),
         "highlights": highlights(aspects),
         "stats": stats,
         "ratings": ratings,

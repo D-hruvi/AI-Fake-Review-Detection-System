@@ -1,11 +1,11 @@
 """
 Fake Review Detector — Flask app.
 
-Serves a domain-neutral, entity-debiased Dual-Expert ensemble:
-  - Expert 1: Traditional & legacy bot detector (cross-domain discourse/evaluative
-    TF-IDF + stylometry, trained across Ott et al. hotels and Salminen et al. products)
+Serves an entity-debiased Dual-Expert ensemble for HOTEL reviews:
+  - Expert 1: Traditional deception detector (discourse/evaluative TF-IDF + stylometry,
+    trained on Ott et al. truthful vs human-written deceptive hotel reviews)
   - Expert 2: Modern LLM stylometry detector (length-invariant, proper-noun-free
-    stylistic & AI-pattern features)
+    stylistic & AI-pattern features; real hotel reviews vs GPT-4 + Claude fakes)
   - Calibrated stacker + exact lexical & stylometric SHAP attribution.
 """
 import os
@@ -55,6 +55,12 @@ exp2_xgb = bundle["exp2_xgb"]
 exp2_lr = bundle["exp2_lr"]
 exp2_mean = bundle["exp2_mean"]
 stacker = bundle["stacker"]
+# Blend weights and decision cut-offs are chosen at training time (defaults = version-2 bundle)
+W1_XGB, W1_LR = bundle.get("exp1_blend", (0.6, 0.4))
+W2_XGB, W2_LR = bundle.get("exp2_blend", (0.45, 0.55))
+FAKE_T = bundle.get("fake_threshold", 0.60)
+REAL_T = bundle.get("real_threshold", 0.40)
+REPUTATION_CUTOFFS = tuple(bundle.get("reputation_cutoffs", (75, 55)))
 
 feature_names = np.array(vectorizer.get_feature_names_out())
 n_vocab = len(feature_names)
@@ -86,18 +92,18 @@ def analyze_review(text: str) -> dict:
     Xs = X_style_sc[:, LLM_COL_IDX]
 
     p_trad = float(
-        0.6 * exp1_xgb.predict_proba(Xb)[0, 1] + 0.4 * exp1_lr.predict_proba(Xb)[0, 1]
+        W1_XGB * exp1_xgb.predict_proba(Xb)[0, 1] + W1_LR * exp1_lr.predict_proba(Xb)[0, 1]
     )
     p_llm = float(
-        0.45 * exp2_xgb.predict_proba(Xs)[0, 1] + 0.55 * exp2_lr.predict_proba(Xs)[0, 1]
+        W2_XGB * exp2_xgb.predict_proba(Xs)[0, 1] + W2_LR * exp2_lr.predict_proba(Xs)[0, 1]
     )
     X_st = np.array([[p_trad, p_llm, max(p_trad, p_llm)]], dtype=np.float64)
     p_fake = float(stacker.predict_proba(X_st)[0, 1])
 
-    if p_fake >= 0.60:
+    if p_fake >= FAKE_T:
         verdict = "fake"
         confidence = p_fake
-    elif p_fake <= 0.40:
+    elif p_fake <= REAL_T:
         verdict = "real"
         confidence = 1.0 - p_fake
     else:
@@ -107,11 +113,11 @@ def analyze_review(text: str) -> dict:
     # Combined SHAP in log-odds across both experts
     sv1_xgb = np.asarray(exp1_explainer.shap_values(Xb)).reshape(-1)
     sv1_lr = (Xb.toarray()[0] - exp1_mean) * exp1_lr.coef_[0]
-    sv1 = 0.6 * sv1_xgb + 0.4 * sv1_lr
+    sv1 = W1_XGB * sv1_xgb + W1_LR * sv1_lr
 
     sv2_xgb = np.asarray(exp2_explainer.shap_values(Xs)).reshape(-1)
     sv2_lr = (Xs[0] - exp2_mean) * exp2_lr.coef_[0]
-    sv2 = 0.45 * sv2_xgb + 0.55 * sv2_lr
+    sv2 = W2_XGB * sv2_xgb + W2_LR * sv2_lr
 
     w_t, w_l, w_m = stacker.coef_[0]
     eff_t = w_t + (w_m if p_trad >= p_llm else 0.0)
@@ -184,7 +190,7 @@ def index():
 
 @app.route("/health")
 def health():
-    return jsonify({"status": "ok", "model_version": bundle.get("version", 2), "llm_summary": bool(os.environ.get("GROQ_API_KEY"))})
+    return jsonify({"status": "ok", "model_version": bundle.get("version", 2), "domain": bundle.get("domain", "hotel"), "llm_summary": bool(os.environ.get("GROQ_API_KEY"))})
 
 
 def _compact_reasons(res: dict, k: int = 3) -> list[str]:
@@ -247,7 +253,8 @@ def analyze_batch():
     payload = {"results": [{k: v for k, v in r.items() if k != "text"} for r in out]}
     if data.get("summarize", True):
         payload["summary"] = summarize_hotel(
-            out, hotel_name=str(data.get("hotel_name") or "")[:200], use_llm=bool(data.get("use_llm", True))
+            out, hotel_name=str(data.get("hotel_name") or "")[:200], use_llm=bool(data.get("use_llm", True)),
+            cutoffs=REPUTATION_CUTOFFS,
         )
     return jsonify(payload)
 
@@ -281,6 +288,7 @@ def summarize():
             clean,
             hotel_name=str(data.get("hotel_name") or "")[:200],
             use_llm=bool(data.get("use_llm", False)),
+            cutoffs=REPUTATION_CUTOFFS,
         )
     )
 
