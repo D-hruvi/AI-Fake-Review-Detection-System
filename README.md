@@ -53,7 +53,11 @@ Put `deceptive-opinion.csv` (Kaggle "Deceptive Opinion Spam Corpus") and your `l
 python scripts/train_model.py --data-dir data
 ```
 
-It prints held-out accuracy/F1/AUC for each test set (Ott human fakes, MAiDE-up GPT-4 fakes, held-out Claude fakes), the false-positive rate on real reviews, and an entity-invariance check, then saves `model_files/detector_bundle.pkl` (version 3).
+The script:
+1. **Picks a configuration automatically** on a validation split carved from the training data (the test sets are never touched). It compares keeping vs removing hotel topic words and pronouns in the vocabulary (names are always masked), and training Expert 1 on Ott only vs Ott + Booking-style real reviews. Selection rewards accuracy and heavily penalises real reviews flagged as fake, because a false flag makes an honest hotel look worse in the extension.
+2. Refits the chosen configuration on all training data.
+3. Prints held-out accuracy/F1/recall/AUC per test set (Ott human fakes, MAiDE-up GPT-4 fakes, held-out Claude fakes), the false-flag rate on real reviews per source, sanity-check verdicts on hand-written examples, and an entity-invariance check.
+4. Saves `model_files/detector_bundle.pkl` (version 3, with the chosen config and metrics stored inside).
 
 Data citation: Ott, Choi, Cardie & Hancock (ACL 2011); Ott, Cardie & Hancock (NAACL 2013); Ignat, Xu & Mihalcea, *MAiDE-up: Multilingual Deception Detection of AI-generated Hotel Reviews* (Findings of NAACL 2025).
 
