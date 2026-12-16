@@ -1,4 +1,4 @@
-const DEFAULTS = { apiBase: "http://localhost:5001", autoScan: true, autoExpand: true };
+const DEFAULTS = { apiBase: "https://verdict-review-detector.onrender.com", autoScan: true, autoExpand: true };
 const $ = (id) => document.getElementById(id);
 const BUILTIN = [/^http:\/\/(localhost|127\.0\.0\.1):5001$/, /^https:\/\/[^/]+\.onrender\.com$/];
 
