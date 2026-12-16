@@ -15,6 +15,8 @@ import re
 import urllib.request
 from collections import defaultdict
 
+from promo import promo_score
+
 ASPECTS = {
     "Cleanliness": r"clean|dirty|filth|spotless|hygien|stain|dust|smell|stink|odou?r|cockroach|bug|mould|mold|tidy|neat|unclean",
     "Staff & Service": r"staff|service|reception|receptionist|manager|front desk|employee|helpful|rude|polite|courteous|friendly|hospitality|concierge|housekeeping",
@@ -246,8 +248,22 @@ def summarize_hotel(results, hotel_name: str = "", use_llm: bool = True, cutoffs
     results: list of dicts with keys text, prediction (real/uncertain/fake/too_short),
              p_fake, rating (optional float).
     Genuine reviews get weight 1.0, uncertain 0.4, fake 0.0.
+
+    A review that reads as promotional (promo.py: effusive, praises staff by name, no
+    complaint) moves one step down: real -> uncertain, uncertain -> fake. These are often
+    real guests whom the hotel asked for a review, so they count for less rather than nothing.
+    The genuine/uncertain/fake counts in stats are after this adjustment.
     """
-    scored = [r for r in results if r.get("prediction") in ("real", "uncertain", "fake")]
+    step_down = {"real": "uncertain", "uncertain": "fake", "fake": "fake"}
+    scored, n_promo = [], 0
+    for r in results:
+        pred = r.get("prediction")
+        if pred not in ("real", "uncertain", "fake"):
+            continue
+        if promo_score(r.get("text", ""), r.get("rating"), hotel_name)["promotional"]:
+            n_promo += 1
+            pred = step_down[pred]
+        scored.append({**r, "prediction": pred})
     n = len(scored)
     n_real = sum(r["prediction"] == "real" for r in scored)
     n_fake = sum(r["prediction"] == "fake" for r in scored)
@@ -262,6 +278,7 @@ def summarize_hotel(results, hotel_name: str = "", use_llm: bool = True, cutoffs
         "genuine": n_real,
         "uncertain": n_unc,
         "fake": n_fake,
+        "promotional": n_promo,
         "skipped_short": sum(r.get("prediction") == "too_short" for r in results),
         "suspicious_pct": round(100.0 * n_fake / n, 1) if n else 0.0,
         "trust_score": round(100.0 * (n_real + 0.5 * n_unc) / n) if n else None,

@@ -11,7 +11,10 @@
 
   const ADAPTERS = {
     "makemytrip.com": {
+      // Verified on live hotel pages (Dec 2026): div.userRvs__item > header (rating + title),
+      // p.reviewText (guest's words), div.replyMsg (hotel's reply, must be ignored).
       cards: [
+        '.userRvs__item',
         '[class*="reviewCard" i]',
         '[class*="userReview" i]:not([class*="userReviews" i])',
         '[class*="review-card" i]',
@@ -22,6 +25,9 @@
         '[class*="reviewList" i] > div',
         '[class*="reviewsContainer" i] > div',
       ],
+      body: ['.reviewText'],
+      title: ['.userRvs__itemHdr p'],
+      rating: ['.userRvs__rtng'],
       hotelName: ['h1', '[id*="hotelName" i]', '[class*="hotelName" i]', '[data-testid*="hotel-name" i]'],
     },
   };
@@ -29,6 +35,9 @@
   const MONTH = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/i;
   const RATING_TEXT = /^\s*([1-5](?:\.\d)?)\s*(?:\/\s*5|out of 5|★)?\s*$/i;
   const RATING_ARIA = /([1-5](?:\.\d)?)\s*(?:\/|out of)\s*5/i;
+  // Owner / management replies live inside the review card on most sites; never read them as the guest's words.
+  const REPLY_CLASS = /(^|[\s_-])(reply|replies|response|mgmt|management|owner)/i;
+  const isReplyEl = (el) => REPLY_CLASS.test(typeof el.className === "string" ? el.className : "");
   const UI_NOISE = /^(read|show|view|see)\s*(more|less|all)\b|^helpful|^report|^reply|^share/i;
 
   const words = (s) => (s || "").trim().split(/\s+/).filter(Boolean).length;
@@ -136,7 +145,9 @@
   // Review body = the block with the most prose; title (short bold-ish line) is prepended if present.
   function extractText(card) {
     const blocks = [];
-    const walker = document.createTreeWalker(card, NodeFilter.SHOW_ELEMENT);
+    const walker = document.createTreeWalker(card, NodeFilter.SHOW_ELEMENT, {
+      acceptNode: (n) => (isReplyEl(n) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+    });
     for (let el = walker.currentNode; el; el = walker.nextNode()) {
       if (isOurs(el)) continue;
       if (["SCRIPT", "STYLE", "BUTTON", "SVG"].includes(el.tagName)) continue;
@@ -160,7 +171,31 @@
     return body;
   }
 
+  const firstIn = (card, sels) => {
+    for (const sel of sels || []) {
+      const el = card.querySelector(sel);
+      if (!el) continue;
+      let inReply = false;
+      for (let p = el; p && p !== card; p = p.parentElement) if (isReplyEl(p)) { inReply = true; break; }
+      if (!inReply) return el;
+    }
+    return null;
+  };
+
+  // Site adapter knows exactly where the body / title / rating are; fall back to the generic reader.
   function extractReview(card) {
+    const a = adapter();
+    const bodyEl = firstIn(card, a?.body);
+    if (bodyEl) {
+      let text = (bodyEl.innerText || "").replace(/\s+/g, " ").trim();
+      const title = (firstIn(card, a.title)?.innerText || "").replace(/\s+/g, " ").trim();
+      if (title && words(title) <= 14 && !text.toLowerCase().startsWith(title.toLowerCase())) {
+        text = `${title.replace(/[.!?]?$/, ".")} ${text}`;
+      }
+      const r = parseFloat(firstIn(card, a.rating)?.textContent);
+      const rating = r >= 1 && r <= 5 ? r : findRating(card);
+      if (words(text) >= 3) return { text, rating };
+    }
     return { text: extractText(card), rating: findRating(card) };
   }
 

@@ -57,14 +57,14 @@
       const fresh = [];
       for (const card of cards) {
         const { text, rating } = S.extractReview(card);
-        let id = card.dataset.rfId;
-        if (!id) {
-          const dup = [...state.items.values()].find((it) => it.text === text); // same review re-rendered
-          id = dup ? dup.id : String(state.nextId++);
-          card.dataset.rfId = id;
-        }
-        const prev = state.items.get(id);
+        if (!text) continue;
+        // Key reviews by their text, not by DOM element: MakeMyTrip's pagination re-renders
+        // new reviews into the same card elements, so an element id would overwrite page 1
+        // with page 2. A truncated review ("…") that was later expanded keeps its id.
+        const prev = [...state.items.values()].find((it) =>
+          it.text === text || (it.text.endsWith("…") && text.startsWith(it.text.slice(0, -1).trimEnd())));
         if (prev && prev.text === text) continue;
+        const id = prev ? prev.id : String(state.nextId++);
         state.items.set(id, { id, text, rating, res: null });
         fresh.push({ id, text, rating });
       }
@@ -195,6 +195,11 @@
         ? `<ul>${items.map((h) => `<li><div class="a"><span class="dot" style="background:${color}"></span>${esc(h.aspect)}</div><div class="q">“${esc(h.quote)}”</div></li>`).join("")}</ul>`
         : `<div class="msg">Nothing stands out yet.</div>`;
       const hl = s.highlights || { loves: [], complaints: [] };
+      const st = s.stats || {};
+      // Hotel-level only: never points at which reviews these are.
+      const promoRow = st.promotional && st.analyzed
+        ? `<div class="msg">${st.promotional} of ${st.analyzed} reviews read like the hotel asked for them
+            (very effusive, praising staff by name, no complaints). They count for less in the rating.</div>` : "";
 
       content = `
         <div class="rep" style="background:${lv.bg}">
@@ -203,6 +208,7 @@
             <div class="l" style="color:${lv.color}">${esc(rep.label)}</div>
             <div class="m">${esc(rep.message)}</div></div>
         </div>
+        ${promoRow}
         ${ratingRow}
         <h3>What guests experience</h3>
         <p class="verdict serif">${esc(s.verdict)}</p>
@@ -223,7 +229,7 @@
         <div class="body">
           ${content}
           <div class="foot">
-            <span>${n ? `Based on ${n} reviews on this page. Scroll through more reviews for a fuller picture.` : "Only reviews shown on this page are checked."}</span>
+            <span>${n ? `Based on ${n} reviews so far. Open more review pages for a fuller picture.` : "Only reviews shown on this page are checked."}</span>
             <button class="link" id="refresh" ${state.status === "loading" ? "disabled" : ""}>Refresh</button>
           </div>
         </div>
@@ -249,7 +255,6 @@
   }
 
   function resetState() {
-    document.querySelectorAll("[data-rf-id]").forEach((el) => delete el.dataset.rfId);
     state.items.clear();
     state.summary = null;
     state.status = "idle";

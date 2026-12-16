@@ -51,9 +51,21 @@ The `review-forensics-extension/` Chrome extension shows travellers an aggregate
 | `POST /api/summarize` | `{"reviews":[{"text","prediction","rating?"}], "hotel_name?", "use_llm?":false}` | `reputation` (level/label/message), `highlights` (loves/complaints with quotes), real-guest rating, aspect breakdown, verdict |
 
 **Summary logic (`summarizer.py`)** only uses reviews the detector trusts: genuine weight 1.0, uncertain 0.4, likely-fake 0. It tags sentences with 10 hotel aspects (cleanliness, staff, location, room, food, value, noise, Wi-Fi, amenities, check-in), scores them with a negation-aware lexicon, and surfaces the strongest pro/con quote per aspect. It also returns:
-- `trust_score` = (genuine + 0.5 × uncertain) / analysed × 100, mapped to a reputation level: ≥75 Reliable, 55–74 Somewhat reliable, <55 Questionable, <5 reviews Not enough reviews
+- `trust_score` = (genuine + 0.5 × uncertain) / analysed × 100, mapped to a reputation level with cut-offs calibrated per model and stored in the bundle (v3: ≥82 Reliable, 65–81 Somewhat reliable, <65 Questionable; <5 reviews Not enough reviews)
 - `highlights`: reviews are split at but/though so each quote makes one point, and topics are ranked by how many guests agree
 - `genuine_only_avg` rating vs `all_reviews_avg`, showing how much fakes inflate the headline score
+
+**Promotional reviews (`promo.py`):** the detector targets AI-written and template fakes, so on live MakeMyTrip pages it missed the glowing reviews hotels ask guests for (effusive wording, a "special mention" of a named staff member, no complaints). A transparent rule-based score catches these: effusive phrases per 100 words, staff praised by name, length, exclamations and a 5★ rating, minus complaint markers; 2+ complaint markers or a rating ≤3 rules it out; reviews under 40 words are skipped. A promotional review moves one step down (real → uncertain, uncertain → fake), so it counts for less in the rating, quotes and trust score but is never shown as fake, and the panel shows one hotel-level line ("2 of 10 reviews read like the hotel asked for them"). Threshold 6.0, from `scripts/eval_promo.py`:
+
+| Set | Flagged |
+|---|---|
+| Ott truthful positive (real) | 1.0% |
+| MAiDE-up real positive | 0.7% |
+| Ott negative reviews | 0.0% |
+| Ott deceptive positive ("write as the hotel's marketing team", 2011) | 3.0% (the detector already catches 66% of these) |
+| Live MakeMyTrip, 370 reviews from 37 hotels in 10 cities (Dec 2026) | 6.2%, read by hand: almost all effusive 5★ staff-praise reviews, one starting "Here's a warm and positive hotel review:" |
+
+There is no labelled set of solicited Indian hotel reviews, so recall is unmeasured; the labelled sets bound the false-flag rate.
 
 **Optional AI summary:** set `GROQ_API_KEY` (and optionally `GROQ_MODEL`, default `llama-3.3-70b-versatile`) and the panel shows a "Write AI summary" button. Only genuine reviews go to the LLM. Without a key, the extractive verdict is used.
 

@@ -22,7 +22,7 @@ Individual reviews are never labelled on the page. The detector scores each revi
 
 ## How reviews are found
 1. **Your saved location**: if detection fails, click the toolbar icon, choose **Reviews not detected? Point to one**, then click one review card. It's remembered per site.
-2. **Site adapter**: known MakeMyTrip class-name patterns (`content/scraper.js` → `ADAPTERS`).
+2. **Site adapter**: MakeMyTrip's review markup, checked on live hotel pages in Dec 2026 (`.userRvs__item` cards, `.reviewText` body, `.userRvs__rtng` rating), plus older class-name guesses (`content/scraper.js` → `ADAPTERS`). Hotel-management replies inside a card are always skipped. Reviews are keyed by text, so paging through the review list (which re-renders into the same elements) adds reviews instead of replacing them.
 3. **Structural heuristic**: repeated sibling elements with review-like content.
 
 New reviews (scrolling, "Load more", the review modal) are picked up automatically, and in-card "Read more" links are expanded first.
