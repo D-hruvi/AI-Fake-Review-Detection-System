@@ -8,7 +8,7 @@ train/inference skew.
 import re
 import numpy as np
 
-# Known dataset-leakage entities (Ott et al. Chicago hotels, landmarks, platforms).
+# Known dataset-leakage entities (Ott et al. Chicago hotels, MAiDE-up cities, landmarks, platforms).
 # Masked before lexical vectorization and word-length stylometry so proper nouns
 # like "Chicago" or "Palmer House Hilton" cannot act as spurious shortcuts.
 ENTITY_PATTERNS = [
@@ -49,14 +49,25 @@ ENTITY_PATTERNS = [
     r"\bhotwire\b",
     r"\btripadvisor\b",
     r"\bexpedia\b",
-    r"\bamazon\b",
-    r"\bkindle\b",
+    r"\bbooking(?:\.com)?\b",
+    # MAiDE-up cities (hotel reviews from 10 cities) — masked for the same reason as Chicago.
+    r"\bankara\b",
+    r"\bbeijing\b",
+    r"\bberlin\b",
+    r"\bbucharest\b",
+    r"\bmadrid\b",
+    r"\bnew\s+delhi\b",
+    r"\bdelhi\b",
+    r"\bparis\b",
+    r"\brome\b",
+    r"\bseoul\b",
+    r"\bwashington(?:\s+d\.?c\.?)?\b",
 ]
 ENTITY_RE = re.compile("|".join(ENTITY_PATTERNS), re.I)
 
-# Domain-specific nouns/entities excluded from the cross-domain lexical vocabulary
-# so the classifier relies on discourse, hedging, framing, and evaluative style
-# rather than topic nouns ("room", "elevator", "book", "puppy", "chicago").
+# Domain-specific nouns/entities excluded from the lexical vocabulary so the
+# classifier relies on discourse, hedging, framing, and evaluative style rather
+# than topic nouns ("room", "elevator", "chicago").
 DOMAIN_STOP_BLACKLIST = {
     "chicago", "michigan", "ave", "avenue", "millennium", "magnificent", "mile",
     "navy", "pier", "water", "tower", "grant", "park", "pump", "loop", "wacker",
@@ -64,7 +75,8 @@ DOMAIN_STOP_BLACKLIST = {
     "allegro", "amalfi", "talbott", "sofitel", "intercontinental", "fairmont", "conrad",
     "hard", "rock", "homewood", "suites", "hyatt", "regency", "hilton", "sheraton",
     "monaco", "omni", "james", "priceline", "hotwire", "tripadvisor", "expedia",
-    "amazon", "kindle", "hotel", "hotels", "room", "rooms", "bed", "beds", "lobby",
+    "booking", "ankara", "beijing", "berlin", "bucharest", "madrid", "delhi", "paris", "rome",
+    "seoul", "washington", "hotel", "hotels", "room", "rooms", "bed", "beds", "lobby",
     "elevator", "elevators", "concierge", "bathroom", "shower", "towels", "sheets",
     "floor", "desk", "breakfast", "pool", "valet", "parking", "suite", "stay", "stayed",
     "staying", "night", "nights", "book", "books", "movie", "movies", "film", "author",

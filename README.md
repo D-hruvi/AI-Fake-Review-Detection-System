@@ -1,22 +1,25 @@
 # Fake Review Detector — Review Forensics
 
-Flask app serving a domain-neutral, entity-debiased Dual-Expert ensemble with per-prediction SHAP explanations (both discourse/word signals and stylometric/structural forensics).
+Flask app serving an entity-debiased Dual-Expert ensemble for **hotel reviews**, with per-prediction SHAP explanations (both discourse/word signals and stylometric/structural forensics), plus a Chrome extension for MakeMyTrip.
 
-## What Changed & Why
+## Training data (hotel reviews only)
 
-Previously, the classifier trained raw English-stopword-filtered TF-IDF on a single Chicago hotel corpus (Ott et al.) plus 90 Claude reviews. That caused:
-- **Spurious entity leakage** (`chicago`, `millennium`, `michigan`, hotel names) acting as fake-review shortcuts
-- **Single-generator overfitting** (`honestly`, `genuinely`) that failed to generalize to unseen LLMs or non-hotel reviews
-- **Broken bigram highlighting** in the UI
+| Dataset | What it contributes | File |
+|---|---|---|
+| **Ott et al.** Deceptive Opinion Spam corpus (2011, 2013) | 800 truthful + 800 human-written deceptive reviews of 20 Chicago hotels, positive and negative | `data/deceptive-opinion.csv` (not in repo, see below) |
+| **MAiDE-up** (Ignat et al., NAACL 2025, MIT licence) | ~900 real + ~1,000 **GPT-4-generated** English hotel reviews from 10 cities (incl. New Delhi) | `data/maide_english.csv` (included) |
+| Own LLM set | Multi-style **Claude-generated** hotel reviews | `data/llm_fake_reviews.json` (not in repo) |
 
-The updated pipeline (`features.py`, `scripts/train_model.py`, `app.py`, `templates/index.html`) fixes this via:
-1. **Entity & domain debiasing**: Masks known city/hotel/platform entities and restricts TF-IDF strictly to cross-domain discourse/evaluative terms shared across both Ott et al. (hotels) and Salminen et al. (10 product categories), excluding domain-specific nouns.
-2. **23 length-invariant stylometric & AI-pattern features**: Sentence burstiness (`sent_len_cv`, short/long ratios), proper-noun-stripped word complexity, Herdan's lexical diversity, participial clause framing (`, making / offering ...`), balanced concessions (`While ..., ...`), promotional/AI clichés, discourse adverbs, superlative-to-contrast imbalance, contractions, and pronouns.
+Using two different generators (GPT-4 and Claude) for the LLM expert reduces single-generator overfitting.
+
+## How the model works
+1. **Entity debiasing**: masks known city/hotel/platform names (Chicago hotels, the 10 MAiDE-up cities, booking platforms) before TF-IDF, and excludes hotel topic nouns ("room", "lobby", "breakfast") from the vocabulary, so the model learns *how* a review is written rather than *what* it mentions.
+2. **23 length-invariant stylometric & AI-pattern features**: sentence burstiness (`sent_len_cv`, short/long ratios), proper-noun-stripped word complexity, Herdan's lexical diversity, participial clause framing (`, making / offering ...`), balanced concessions (`While ..., ...`), promotional/AI clichés, discourse adverbs, superlative-to-contrast imbalance, contractions, and pronouns.
 3. **Dual-Expert Calibrated Stacker**:
-   - **Expert 1 (Traditional & Bot Discourse)**: XGBoost + Logistic Regression on cross-domain TF-IDF + stylometry.
-   - **Expert 2 (Modern LLM Stylometry)**: XGBoost + Logistic Regression on 17 pure-stylometry & AI-pattern features (no topic nouns or single-word lexical tics).
-   - **Meta-Stacker**: Logistic Regression calibrated via 3-fold out-of-fold probabilities, outputting a 3-tier verdict (`real`, `uncertain`, `fake`).
-4. **Faithful SHAP & Span Highlighting**: Combines `TreeExplainer` + exact linear SHAP across both experts and computes exact non-overlapping character `highlight_spans` on the backend.
+   - **Expert 1 (Traditional deception)**: XGBoost + Logistic Regression on TF-IDF + stylometry, trained on Ott truthful vs deceptive.
+   - **Expert 2 (Modern LLM style)**: XGBoost + Logistic Regression on 17 pure-stylometry features, trained on real hotel reviews (Ott + MAiDE-up) vs LLM fakes (GPT-4 + Claude).
+   - **Meta-Stacker**: Logistic Regression calibrated on 3-fold out-of-fold probabilities, outputting a 3-tier verdict (`real`, `uncertain`, `fake`).
+4. **Faithful SHAP & span highlighting**: `TreeExplainer` + exact linear SHAP across both experts, with exact non-overlapping character `highlight_spans` computed on the backend.
 
 ## Browser extension API (new)
 
@@ -44,9 +47,15 @@ python app.py
 
 ## Retrain the model
 
+Put `deceptive-opinion.csv` (Kaggle "Deceptive Opinion Spam Corpus") and your `llm_fake_reviews.json` in `data/` next to `maide_english.csv`, then:
+
 ```bash
-python scripts/train_model.py --data-dir "/path/to/data"
+python scripts/train_model.py --data-dir data
 ```
+
+It prints held-out accuracy/F1/AUC for each test set (Ott human fakes, MAiDE-up GPT-4 fakes, held-out Claude fakes), the false-positive rate on real reviews, and an entity-invariance check, then saves `model_files/detector_bundle.pkl` (version 3).
+
+Data citation: Ott, Choi, Cardie & Hancock (ACL 2011); Ott, Cardie & Hancock (NAACL 2013); Ignat, Xu & Mihalcea, *MAiDE-up: Multilingual Deception Detection of AI-generated Hotel Reviews* (Findings of NAACL 2025).
 
 ## Run tests
 

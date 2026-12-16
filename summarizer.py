@@ -84,7 +84,7 @@ def aspect_breakdown(texts_with_weight):
         clauses = [c for sent in SENT_SPLIT.split(text) for c in CLAUSE_SPLIT.split(sent)]
         for sent in clauses:
             sent = sent.strip(" ,.")
-            if len(sent.split()) < 3:
+            if len(sent.split()) < 4:  # too short to be a useful quote
                 continue
             sent = re.sub(r"^(?:but|and|so|also|though|plus|then)\s+", "", sent, flags=re.I)
             sent = sent[0].upper() + sent[1:] + "."

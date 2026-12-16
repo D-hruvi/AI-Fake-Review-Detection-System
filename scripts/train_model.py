@@ -1,28 +1,33 @@
 """
-Train and evaluate the domain-neutral, entity-debiased Fake Review Detection bundle.
+Train and evaluate the hotel-review Fake Review Detection bundle.
+
+Data (hotel reviews only):
+  - Ott et al. (2011, 2013) Deceptive Opinion Spam corpus — data/deceptive-opinion.csv
+      800 truthful + 800 deceptive (Mechanical Turk) reviews of 20 Chicago hotels,
+      positive and negative polarity. Human-written fakes.
+  - MAiDE-up (Ignat et al., NAACL 2025, MIT licence) — data/maide_english.csv
+      English Booking.com-style reviews from 10 cities: real reviews and
+      GPT-4-generated fakes. Modern-LLM fakes from a different generator.
+  - Your own LLM hotel fakes — data/llm_fake_reviews.json
+      Multi-style Claude-generated reviews ({"text", "prompt_style", ...}).
 
 Architecture:
-  1. Entity & domain debiasing:
-     - Masks known city/hotel/platform entities before TF-IDF.
-     - Restricts lexical TF-IDF strictly to tokens appearing across BOTH hotel
-       (Ott et al.) and product (Salminen et al.) domains, excluding domain nouns.
-  2. Dual-Expert Ensemble + Calibrated Stacker:
-     - Expert 1 (Traditional & Bot): XGBoost + LogisticRegression on cross-domain
-       discourse/evaluative TF-IDF + 23 stylometric features.
-     - Expert 2 (Modern LLM Stylometry): XGBoost + LogisticRegression on 17
-       length-invariant, proper-noun-free stylometric & AI-pattern features.
-     - Calibrated Stacker: LogisticRegression fit on 3-fold out-of-fold expert
-       probabilities.
+  1. Entity & domain debiasing: city/hotel/platform names are masked before
+     TF-IDF, and hotel topic nouns are excluded from the vocabulary.
+  2. Expert 1 (traditional deception): XGBoost + LR on TF-IDF + 23 stylometric
+     features, trained on Ott truthful vs deceptive.
+  3. Expert 2 (modern LLM style): XGBoost + LR on 17 length-invariant stylometric
+     features, trained on real hotel reviews (Ott + MAiDE) vs LLM fakes
+     (MAiDE GPT-4 + your Claude set) — two generators, to avoid overfitting to one.
+  4. Calibrated stacker: LR on 3-fold out-of-fold expert probabilities.
 
 Usage:
-  python scripts/train_model.py --data-dir "/path/to/data"
+  python scripts/train_model.py --data-dir data
 """
 import argparse
-import io
 import json
 import os
 import pickle
-import subprocess
 import sys
 from pathlib import Path
 
@@ -39,7 +44,7 @@ import xgboost as xgb
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR))
 
-from features import (
+from features import (  # noqa: E402
     DOMAIN_STOP_BLACKLIST,
     LLM_COL_IDX,
     LLM_STYLE_COLS,
@@ -50,285 +55,196 @@ from features import (
 )
 
 RANDOM_STATE = 42
+COLS = ["text", "label", "group"]
 
 
-def load_datasets(data_dir: Path):
-    ott_path = data_dir / "deceptive-opinion.csv"
-    llm_path = data_dir / "llm_fake_reviews.json"
-    sal_path = data_dir / "salminen_reviews.csv"
-
-    if not ott_path.exists() or not llm_path.exists():
-        raise FileNotFoundError(
-            f"Expected deceptive-opinion.csv and llm_fake_reviews.json in {data_dir}"
-        )
-
-    ott = pd.read_csv(
-        ott_path, header=None, names=["deceptive", "hotel", "polarity", "source", "text"]
-    )
-    ott["group"] = ott["deceptive"].map({1: "real", 0: "trad_fake"})
-    ott["label"] = ott["deceptive"].map({1: 0, 0: 1})
-    ott["domain"] = "hotel"
-
-    with open(llm_path) as f:
-        llm = pd.DataFrame(json.load(f))
-    llm["group"] = "llm_fake"
-    llm["label"] = 1
-    llm["domain"] = "hotel"
-
-    if sal_path.exists():
-        sal = pd.read_csv(sal_path)
+# ----------------------------------------------------------------------------- data
+def load_ott(path: Path) -> pd.DataFrame:
+    """Accepts the Kaggle CSV (header: deceptive,hotel,polarity,source,text with
+    'truthful'/'deceptive' labels) or the older header-less numeric export."""
+    df = pd.read_csv(path)
+    if "deceptive" in df.columns and not pd.api.types.is_numeric_dtype(df["deceptive"]):
+        is_fake = df["deceptive"].str.strip().str.lower().eq("deceptive")
     else:
-        raw = subprocess.check_output(
-            ["git", "show", "82b8ab2a30c73d9bddb55e30fd1b24a357f24e49:backend/model/train_reviews.csv"],
-            cwd=str(ROOT_DIR),
-        )
-        sal = pd.read_csv(io.BytesIO(raw))
-
-    sal = sal.dropna(subset=["text_", "label"]).copy()
-    sal["words"] = sal["text_"].str.split().str.len()
-    # Filter out GPT-2 mid-sentence truncations so the model doesn't cheat on missing trailing periods
-    sal["ends_punct"] = sal["text_"].str.strip().str.endswith((".", "!", "?"))
-    sal = sal[sal["ends_punct"] & (sal["words"] >= 20)].copy()
-    sal["text"] = (
-        sal["text_"]
-        .str.replace(r"\s+", " ", regex=True)
-        .str.replace(r"\.([A-Z])", r". \1", regex=True)
-        .str.strip()
-    )
-    sal["label"] = (sal["label"] == "CG").astype(int)
-    sal["group"] = sal["label"].map({0: "sal_real", 1: "sal_cg"})
-    sal["domain"] = "product"
-
-    return ott, llm, sal
+        df = pd.read_csv(path, header=None, names=["deceptive", "hotel", "polarity", "source", "text"])
+        # Legacy export used by earlier versions of this project: 1 = truthful, 0 = deceptive.
+        is_fake = df["deceptive"].astype(int).eq(0)
+    df["label"] = is_fake.astype(int)
+    df["group"] = np.where(is_fake, "ott_fake", "ott_real")
+    return df[COLS].dropna()
 
 
+def load_maide(path: Path) -> pd.DataFrame:
+    df = pd.read_csv(path)
+    return df[COLS + ["city"]].dropna(subset=["text"])
+
+
+def load_llm(path: Path) -> pd.DataFrame:
+    with open(path) as f:
+        df = pd.DataFrame(json.load(f))
+    df["label"] = 1
+    df["group"] = "llm_fake"
+    if "prompt_style" not in df:
+        df["prompt_style"] = "unknown"
+    return df[COLS + ["prompt_style"]].dropna(subset=["text"])
+
+
+def split(df, test_size, stratify_col=None):
+    strat = df[stratify_col] if stratify_col and df[stratify_col].nunique() > 1 else None
+    return train_test_split(df, test_size=test_size, random_state=RANDOM_STATE, stratify=strat)
+
+
+# ----------------------------------------------------------------------------- main
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--data-dir",
-        type=Path,
-        default=Path(os.environ.get("DATA_DIR", ROOT_DIR / "data")),
-    )
-    parser.add_argument(
-        "--out",
-        type=Path,
-        default=ROOT_DIR / "model_files" / "detector_bundle.pkl",
-    )
+    parser.add_argument("--data-dir", type=Path, default=Path(os.environ.get("DATA_DIR", ROOT_DIR / "data")))
+    parser.add_argument("--out", type=Path, default=ROOT_DIR / "model_files" / "detector_bundle.pkl")
     args = parser.parse_args()
+    d = args.data_dir
 
-    ott, llm, sal = load_datasets(args.data_dir)
+    missing = [n for n in ("deceptive-opinion.csv", "maide_english.csv") if not (d / n).exists()]
+    if missing:
+        raise FileNotFoundError(f"Missing in {d}: {', '.join(missing)}")
 
-    real_ott = ott[ott.group == "real"].reset_index(drop=True)
-    trad_ott = ott[ott.group == "trad_fake"].reset_index(drop=True)
-    real_tr, real_te = train_test_split(real_ott, test_size=0.2, random_state=RANDOM_STATE)
-    trad_tr, trad_te = train_test_split(trad_ott, test_size=0.2, random_state=RANDOM_STATE)
-    llm_tr, llm_te = train_test_split(
-        llm, test_size=0.4, random_state=RANDOM_STATE, stratify=llm["prompt_style"]
-    )
+    ott = load_ott(d / "deceptive-opinion.csv")
+    maide = load_maide(d / "maide_english.csv")
+    llm = load_llm(d / "llm_fake_reviews.json") if (d / "llm_fake_reviews.json").exists() else pd.DataFrame(columns=COLS)
+    if llm.empty:
+        print("WARNING: data/llm_fake_reviews.json not found — LLM expert uses MAiDE GPT-4 fakes only.")
 
-    sal_real_tr, sal_real_te = train_test_split(
-        sal[sal.label == 0], test_size=0.15, random_state=RANDOM_STATE
-    )
-    sal_cg_tr, sal_cg_te = train_test_split(
-        sal[sal.label == 1], test_size=0.15, random_state=RANDOM_STATE
-    )
+    print("Loaded:", {**ott.group.value_counts().to_dict(), **maide.group.value_counts().to_dict(), "llm_fake": len(llm)})
 
-    sal_tr_bal = pd.concat(
-        [
-            sal_real_tr.sample(2500, random_state=RANDOM_STATE),
-            sal_cg_tr.sample(2500, random_state=RANDOM_STATE),
-        ],
-        ignore_index=True,
-    )
-    n_sal_te = min(len(sal_real_te), len(sal_cg_te), 700)
-    sal_te_bal = pd.concat(
-        [
-            sal_real_te.sample(n_sal_te, random_state=RANDOM_STATE),
-            sal_cg_te.sample(n_sal_te, random_state=RANDOM_STATE),
-        ],
-        ignore_index=True,
-    )
+    # Splits (held-out test sets are never seen in training)
+    ott_real_tr, ott_real_te = split(ott[ott.group == "ott_real"], 0.2)
+    ott_fake_tr, ott_fake_te = split(ott[ott.group == "ott_fake"], 0.2)
+    m_real_tr, m_real_te = split(maide[maide.group == "maide_real"], 0.2, "city")
+    m_gpt_tr, m_gpt_te = split(maide[maide.group == "maide_gpt4"], 0.2, "city")
+    if len(llm):
+        llm_tr, llm_te = split(llm, 0.3, "prompt_style")
+    else:
+        llm_tr = llm_te = llm
 
-    # 1. Build cross-domain debiased vocabulary
-    tr_all = pd.concat([real_tr, trad_tr, llm_tr, sal_tr_bal], ignore_index=True)
-    hotel_masked = [mask_entities(t) for t in tr_all[tr_all["domain"] == "hotel"]["text"]]
-    prod_masked = [mask_entities(t) for t in tr_all[tr_all["domain"] == "product"]["text"]]
+    train_all = pd.concat([ott_real_tr, ott_fake_tr, m_real_tr, m_gpt_tr, llm_tr], ignore_index=True)[COLS]
+    train_all["label"] = train_all["label"].astype(int)
 
-    vh = TfidfVectorizer(ngram_range=(1, 2), min_df=12, token_pattern=r"(?u)\b[a-z']+\b").fit(
-        hotel_masked
+    # 1. Hotel vocabulary: masked entities, no hotel topic nouns, no pure function-word terms
+    masked_all = [mask_entities(t) for t in train_all["text"]]
+    probe = TfidfVectorizer(ngram_range=(1, 2), min_df=10, token_pattern=r"(?u)\b[a-z']+\b").fit(masked_all)
+    vocab = sorted(
+        t for t in probe.vocabulary_
+        if not any(tok in DOMAIN_STOP_BLACKLIST for tok in t.split()) and is_content_term(t)
     )
-    vp = TfidfVectorizer(ngram_range=(1, 2), min_df=20, token_pattern=r"(?u)\b[a-z']+\b").fit(
-        prod_masked
-    )
-    shared_vocab = sorted(
-        term
-        for term in (set(vh.vocabulary_) & set(vp.vocabulary_))
-        if not any(tok in DOMAIN_STOP_BLACKLIST for tok in term.split())
-        and is_content_term(term)
-    )
-    assert "chicago" not in shared_vocab, "Spurious entity leaked into vocabulary!"
+    assert "chicago" not in vocab and "paris" not in vocab, "Entity leaked into vocabulary!"
+    vec = TfidfVectorizer(vocabulary=vocab, ngram_range=(1, 2), token_pattern=r"(?u)\b[a-z']+\b", sublinear_tf=True)
+    vec.fit(masked_all)
+    print(f"Vocabulary size: {len(vec.vocabulary_)}")
 
-    vec = TfidfVectorizer(
-        vocabulary=shared_vocab,
-        ngram_range=(1, 2),
-        token_pattern=r"(?u)\b[a-z']+\b",
-        sublinear_tf=True,
-    )
-    all_masked = [mask_entities(t) for t in tr_all["text"]]
-    vec.fit(all_masked)
-    print(f"Cross-domain debiased vocabulary size: {len(vec.vocabulary_)}")
-
-    # 2. Fit stylometric scaler
-    scaler = StandardScaler().fit(extract_style_features(tr_all["text"]))
+    # 2. Stylometric scaler
+    scaler = StandardScaler().fit(extract_style_features(train_all["text"]))
 
     def feat_both(texts):
-        masked = [mask_entities(t) for t in texts]
-        return hstack(
-            [vec.transform(masked), csr_matrix(scaler.transform(extract_style_features(texts)))]
-        ).tocsr()
+        texts = list(texts)
+        return hstack([vec.transform([mask_entities(t) for t in texts]),
+                       csr_matrix(scaler.transform(extract_style_features(texts)))]).tocsr()
 
-    def feat_llm_style(texts):
-        return scaler.transform(extract_style_features(texts))[:, LLM_COL_IDX]
+    def feat_llm(texts):
+        return scaler.transform(extract_style_features(list(texts)))[:, LLM_COL_IDX]
 
-    # 3. 3-fold OOF predictions for calibrated meta-stacker
-    meta_df = pd.concat(
-        [
-            real_tr[["text", "label", "group"]],
-            trad_tr[["text", "label", "group"]],
-            llm_tr[["text", "label", "group"]],
-            sal_tr_bal.sample(1500, random_state=RANDOM_STATE)[["text", "label", "group"]],
-        ],
-        ignore_index=True,
-    ).reset_index(drop=True)
+    def xgb1(n):
+        return xgb.XGBClassifier(n_estimators=n, max_depth=5, learning_rate=0.06, subsample=0.85,
+                                 colsample_bytree=0.75, reg_lambda=2.0, min_child_weight=3, tree_method="hist",
+                                 eval_metric="logloss", random_state=RANDOM_STATE, n_jobs=2)
 
-    Xb_meta = feat_both(meta_df["text"])
-    Xs_meta = feat_llm_style(meta_df["text"])
-    y_meta = meta_df["label"].values
-    g_meta = meta_df["group"].values
+    def xgb2():
+        return xgb.XGBClassifier(n_estimators=200, max_depth=3, learning_rate=0.05, subsample=0.8,
+                                 colsample_bytree=0.8, reg_lambda=4.0, min_child_weight=5, tree_method="hist",
+                                 eval_metric="logloss", random_state=RANDOM_STATE, n_jobs=2)
 
-    oof_trad = np.zeros(len(meta_df))
-    oof_llm = np.zeros(len(meta_df))
+    def balance(y):
+        pos, neg = (y == 1).sum(), (y == 0).sum()
+        return np.where(y == 1, neg / max(pos, 1), 1.0)
+
+    # Expert 1 trains on Ott (human deception); Expert 2 on real vs LLM-generated.
+    E1_GROUPS = ["ott_real", "ott_fake"]
+    E2_GROUPS = ["ott_real", "maide_real", "maide_gpt4", "llm_fake"]
+
+    # 3. Out-of-fold expert probabilities -> calibrated stacker
+    meta = train_all.reset_index(drop=True)
+    Xb_meta, Xs_meta = feat_both(meta["text"]), feat_llm(meta["text"])
+    y_meta, g_meta = meta["label"].values, meta["group"].values
+    oof_trad, oof_llm = np.zeros(len(meta)), np.zeros(len(meta))
 
     skf = StratifiedKFold(n_splits=3, shuffle=True, random_state=RANDOM_STATE)
     for fold, (tr_idx, va_idx) in enumerate(skf.split(Xb_meta, g_meta), 1):
         print(f"Calibrating stacker fold {fold}/3...", flush=True)
-        idx1 = tr_idx[g_meta[tr_idx] != "llm_fake"]
-        w1 = np.array([3.0 if g_meta[i] in ("real", "trad_fake") else 1.0 for i in idx1])
-        x1_xgb = xgb.XGBClassifier(
-            n_estimators=260, max_depth=5, learning_rate=0.06,
-            subsample=0.85, colsample_bytree=0.75, reg_lambda=2.0, min_child_weight=3,
-            tree_method="hist", eval_metric="logloss", random_state=RANDOM_STATE, n_jobs=1,
-        ).fit(Xb_meta[idx1], y_meta[idx1], sample_weight=w1)
-        x1_lr = LogisticRegression(C=1.2, max_iter=1000, random_state=RANDOM_STATE).fit(
-            Xb_meta[idx1], y_meta[idx1], sample_weight=w1
-        )
-        oof_trad[va_idx] = (
-            0.6 * x1_xgb.predict_proba(Xb_meta[va_idx])[:, 1]
-            + 0.4 * x1_lr.predict_proba(Xb_meta[va_idx])[:, 1]
-        )
+        i1 = tr_idx[np.isin(g_meta[tr_idx], E1_GROUPS)]
+        m1x, m1l = xgb1(260).fit(Xb_meta[i1], y_meta[i1]), LogisticRegression(C=1.2, max_iter=2000).fit(Xb_meta[i1], y_meta[i1])
+        oof_trad[va_idx] = 0.6 * m1x.predict_proba(Xb_meta[va_idx])[:, 1] + 0.4 * m1l.predict_proba(Xb_meta[va_idx])[:, 1]
 
-        idx2 = tr_idx[np.isin(g_meta[tr_idx], ["real", "sal_real", "llm_fake"])]
-        nr = (y_meta[idx2] == 0).sum()
-        nl = (y_meta[idx2] == 1).sum()
-        w2 = np.where(y_meta[idx2] == 1, 0.5 * nr / max(nl, 1), 1.0)
-        x2_xgb = xgb.XGBClassifier(
-            n_estimators=150, max_depth=3, learning_rate=0.04,
-            subsample=0.8, colsample_bytree=0.8, reg_lambda=4.0, min_child_weight=5,
-            tree_method="hist", eval_metric="logloss", random_state=RANDOM_STATE, n_jobs=1,
-        ).fit(Xs_meta[idx2], y_meta[idx2], sample_weight=w2)
-        x2_lr = LogisticRegression(C=0.4, max_iter=1000, random_state=RANDOM_STATE).fit(
-            Xs_meta[idx2], y_meta[idx2], sample_weight=w2
-        )
-        oof_llm[va_idx] = (
-            0.45 * x2_xgb.predict_proba(Xs_meta[va_idx])[:, 1]
-            + 0.55 * x2_lr.predict_proba(Xs_meta[va_idx])[:, 1]
-        )
+        i2 = tr_idx[np.isin(g_meta[tr_idx], E2_GROUPS)]
+        w2 = balance(y_meta[i2])
+        m2x = xgb2().fit(Xs_meta[i2], y_meta[i2], sample_weight=w2)
+        m2l = LogisticRegression(C=0.4, max_iter=2000).fit(Xs_meta[i2], y_meta[i2], sample_weight=w2)
+        oof_llm[va_idx] = 0.45 * m2x.predict_proba(Xs_meta[va_idx])[:, 1] + 0.55 * m2l.predict_proba(Xs_meta[va_idx])[:, 1]
 
     X_stack = np.column_stack([oof_trad, oof_llm, np.maximum(oof_trad, oof_llm)])
-    w_stack = np.array(
-        [2.5 if g == "llm_fake" else 1.5 if g in ("real", "trad_fake") else 1.0 for g in g_meta]
-    )
-    stacker = LogisticRegression(C=1.0, random_state=RANDOM_STATE).fit(
-        X_stack, y_meta, sample_weight=w_stack
-    )
+    stacker = LogisticRegression(C=1.0).fit(X_stack, y_meta, sample_weight=balance(y_meta))
 
-    # 4. Fit final Expert 1 & Expert 2
-    trad_df = pd.concat([real_tr, trad_tr, sal_tr_bal], ignore_index=True)
-    w1_full = trad_df["group"].map(
-        {"real": 3.0, "trad_fake": 3.0, "sal_real": 1.0, "sal_cg": 1.0}
-    ).values
-    X1_full = feat_both(trad_df["text"])
-    y1_full = trad_df["label"].values
-    exp1_xgb = xgb.XGBClassifier(
-        n_estimators=320, max_depth=5, learning_rate=0.06,
-        subsample=0.85, colsample_bytree=0.75, reg_lambda=2.0, min_child_weight=3,
-        tree_method="hist", eval_metric="logloss", random_state=RANDOM_STATE, n_jobs=1,
-    ).fit(X1_full, y1_full, sample_weight=w1_full)
-    exp1_lr = LogisticRegression(C=1.2, max_iter=1000, random_state=RANDOM_STATE).fit(
-        X1_full, y1_full, sample_weight=w1_full
-    )
-    exp1_mean = np.asarray(X1_full.mean(axis=0)).ravel()
+    # 4. Final experts on all training data
+    e1 = meta[np.isin(g_meta, E1_GROUPS)]
+    X1, y1 = feat_both(e1["text"]), e1["label"].values
+    exp1_xgb = xgb1(320).fit(X1, y1)
+    exp1_lr = LogisticRegression(C=1.2, max_iter=2000).fit(X1, y1)
+    exp1_mean = np.asarray(X1.mean(axis=0)).ravel()
 
-    llm_df = pd.concat(
-        [
-            real_tr[["text", "label", "group"]],
-            sal_real_tr.sample(700, random_state=RANDOM_STATE)[["text", "label", "group"]],
-            llm_tr[["text", "label", "group"]],
-        ],
-        ignore_index=True,
-    )
-    nr = (llm_df["label"] == 0).sum()
-    nl = (llm_df["label"] == 1).sum()
-    w2_full = np.where(llm_df["label"] == 1, 0.5 * nr / nl, 1.0)
-    X2_full = feat_llm_style(llm_df["text"])
-    y2_full = llm_df["label"].values
-    exp2_xgb = xgb.XGBClassifier(
-        n_estimators=150, max_depth=3, learning_rate=0.04,
-        subsample=0.8, colsample_bytree=0.8, reg_lambda=4.0, min_child_weight=5,
-        tree_method="hist", eval_metric="logloss", random_state=RANDOM_STATE, n_jobs=1,
-    ).fit(X2_full, y2_full, sample_weight=w2_full)
-    exp2_lr = LogisticRegression(C=0.4, max_iter=1000, random_state=RANDOM_STATE).fit(
-        X2_full, y2_full, sample_weight=w2_full
-    )
-    exp2_mean = np.asarray(X2_full.mean(axis=0)).ravel()
+    e2 = meta[np.isin(g_meta, E2_GROUPS)]
+    X2, y2 = feat_llm(e2["text"]), e2["label"].values
+    w2 = balance(y2)
+    exp2_xgb = xgb2().fit(X2, y2, sample_weight=w2)
+    exp2_lr = LogisticRegression(C=0.4, max_iter=2000).fit(X2, y2, sample_weight=w2)
+    exp2_mean = X2.mean(axis=0)
 
-    def predict_probs(texts):
-        Xb = feat_both(texts)
-        Xs = feat_llm_style(texts)
-        p_trad = 0.6 * exp1_xgb.predict_proba(Xb)[:, 1] + 0.4 * exp1_lr.predict_proba(Xb)[:, 1]
-        p_llm = 0.45 * exp2_xgb.predict_proba(Xs)[:, 1] + 0.55 * exp2_lr.predict_proba(Xs)[:, 1]
-        X_st = np.column_stack([p_trad, p_llm, np.maximum(p_trad, p_llm)])
-        return stacker.predict_proba(X_st)[:, 1]
+    def predict(texts):
+        texts = list(texts)
+        Xb, Xs = feat_both(texts), feat_llm(texts)
+        pt = 0.6 * exp1_xgb.predict_proba(Xb)[:, 1] + 0.4 * exp1_lr.predict_proba(Xb)[:, 1]
+        pl = 0.45 * exp2_xgb.predict_proba(Xs)[:, 1] + 0.55 * exp2_lr.predict_proba(Xs)[:, 1]
+        return stacker.predict_proba(np.column_stack([pt, pl, np.maximum(pt, pl)]))[:, 1]
 
-    print("\n=== HELD-OUT EVALUATION ===")
-    test_A = pd.concat([real_te, trad_te], ignore_index=True)
-    test_B = pd.concat([real_te, llm_te], ignore_index=True)
-    for name, sub in [
-        ("Ott Test A (real + trad fake)", test_A),
-        ("Ott Test B (real + held-out LLM)", test_B),
-        ("Salminen Held-out (OR + CG)", sal_te_bal),
-    ]:
-        p = predict_probs(sub["text"])
-        preds = (p >= 0.5).astype(int)
-        y = sub["label"].values
-        print(
-            f"{name:34s} | acc={accuracy_score(y, preds):.3f} | "
-            f"f1={f1_score(y, preds):.3f} | rec={recall_score(y, preds):.3f} | "
-            f"auc={roc_auc_score(y, p):.3f}"
-        )
+    # 5. Held-out evaluation
+    print("\n=== HELD-OUT EVALUATION (threshold 0.5) ===")
+    tests = [
+        ("Ott: truthful vs human-written fake", pd.concat([ott_real_te, ott_fake_te])),
+        ("MAiDE: real vs GPT-4 fake", pd.concat([m_real_te, m_gpt_te])),
+    ]
+    if len(llm_te):
+        tests.append(("Ott truthful vs held-out Claude fakes", pd.concat([ott_real_te, llm_te])))
+    metrics = {}
+    for name, sub in tests:
+        p = predict(sub["text"])
+        y = sub["label"].astype(int).values
+        pred = (p >= 0.5).astype(int)
+        metrics[name] = dict(acc=accuracy_score(y, pred), f1=f1_score(y, pred), rec=recall_score(y, pred), auc=roc_auc_score(y, p))
+        print(f"{name:40s} | acc={metrics[name]['acc']:.3f} f1={metrics[name]['f1']:.3f} "
+              f"rec={metrics[name]['rec']:.3f} auc={metrics[name]['auc']:.3f}")
 
-    # Entity-invariance check on held-out real reviews
-    p_orig = predict_probs(real_te["text"].iloc[:50])
-    p_chi = predict_probs(
-        [
-            t + " Stayed at Palmer House Hilton in Chicago on Michigan Ave near Millennium Park."
-            for t in real_te["text"].iloc[:50]
-        ]
-    )
-    print(f"\nEntity-injection max |delta p_fake| across 50 real reviews: {np.max(np.abs(p_orig - p_chi)):.4f}")
+    real_te = pd.concat([ott_real_te, m_real_te])
+    fp = (predict(real_te["text"]) >= 0.6).mean()
+    print(f"\nReal reviews flagged 'fake' (p>=0.6): {fp:.1%} of {len(real_te)}")
+
+    # Entity invariance: same sentence with vs without proper nouns (isolates the names'
+    # effect from the general effect of appending a sentence).
+    base_txt = list(ott_real_te["text"].iloc[:50])
+    p_plain = predict([t + " Stayed at the hotel near the park, booked it online." for t in base_txt])
+    p_named = predict([t + " Stayed at Palmer House Hilton near Millennium Park, booked it on Booking.com." for t in base_txt])
+    print(f"Entity-injection mean |delta p_fake|: {np.mean(np.abs(p_plain - p_named)):.4f} "
+          f"(max {np.max(np.abs(p_plain - p_named)):.4f})")
 
     bundle = {
-        "version": 2,
+        "version": 3,
+        "domain": "hotel",
+        "trained_on": ["ott_deceptive_opinion", "maide_up_english", *(["llm_fake_reviews"] if len(llm) else [])],
+        "metrics": metrics,
         "vectorizer": vec,
         "scaler": scaler,
         "exp1_xgb": exp1_xgb,

@@ -348,14 +348,14 @@
     <header>
       <div class="eyebrow">Review Forensics — Case Analysis Tool</div>
       <h1>Is this review real?</h1>
-      <p class="dek">Paste any hotel, restaurant, or product review below. A dual-expert model evaluates both discourse/deception cues and LLM writing style without relying on spurious city or brand names.</p>
+      <p class="dek">Paste any hotel review below. A dual-expert model evaluates both discourse/deception cues and LLM writing style without relying on spurious city or hotel names.</p>
       <div class="caveat">
-        METHODOLOGY — trained across Ott et al. (hotels), Salminen et al. (10 product categories), and multi-style LLM reviews. Place names, hotel brands, and domain-specific nouns are masked so predictions come from writing style, structure, and discourse patterns rather than keywords like "Chicago". Treat output as a forensic signal, not an absolute verdict.
+        METHODOLOGY — trained on hotel reviews only: Ott et al. (truthful vs human-written deceptive, Chicago), MAiDE-up (real vs GPT-4-generated, 10 cities) and multi-style Claude-generated reviews. City and hotel names are masked so predictions come from writing style, structure, and discourse patterns rather than keywords like "Chicago". Treat output as a forensic signal, not an absolute verdict.
       </div>
     </header>
 
     <label for="reviewInput">Review text</label>
-    <textarea id="reviewInput" placeholder="Paste a hotel, restaurant, or product review here (at least a couple of sentences)…"></textarea>
+    <textarea id="reviewInput" placeholder="Paste a hotel review here (at least a couple of sentences)…"></textarea>
     <div class="row">
       <span class="wordcount" id="wordcount">0 words</span>
       <button id="analyzeBtn">Analyze review</button>
@@ -409,7 +409,7 @@
     </div>
 
     <footer>
-      Domain-neutral Dual-Expert classifier (Cross-Domain TF-IDF + 23 Stylometric &amp; AI-Pattern Features; XGBoost + Logistic Regression calibrated stacker). SHAP (TreeExplainer + exact linear SHAP) used for per-prediction attribution.
+      Hotel-review Dual-Expert classifier (TF-IDF + 23 Stylometric &amp; AI-Pattern Features; XGBoost + Logistic Regression calibrated stacker). SHAP (TreeExplainer + exact linear SHAP) used for per-prediction attribution.
     </footer>
   </div>
 

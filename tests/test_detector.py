@@ -19,7 +19,7 @@ class FakeReviewDetectorTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         data = res.get_json()
         self.assertEqual(data["status"], "ok")
-        self.assertEqual(data["model_version"], 2)
+        self.assertGreaterEqual(data["model_version"], 2)
 
     def test_index_renders(self):
         res = self.client.get("/")
@@ -63,50 +63,31 @@ class FakeReviewDetectorTests(unittest.TestCase):
         self.assertEqual(res["prediction"], "real")
         self.assertLess(res["p_fake"], 0.40)
 
-    def test_real_product_and_restaurant_reviews(self):
-        prod = (
-            "Bought this 6 months ago for my apartment. Works fine for frozen berries if you "
-            "add enough liquid, otherwise the blades get stuck. Lid rubber ring popped out "
-            "twice in the dishwasher so I hand wash it now. Loud on high setting but good for the $45 price."
+    def test_real_hotel_reviews_from_other_cities(self):
+        delhi = (
+            "Booked for 2 nights for a family function. Room was clean but the AC took ages to cool and the "
+            "bathroom tap leaked. Front desk staff were polite and arranged a cab quickly. Breakfast was average, "
+            "same menu both days. Metro station is a 10 min walk."
         )
-        rest = (
-            "Came on a Friday at 7pm without a reservation and waited 25 mins for a table. "
-            "Tacos were solid, especially the carnitas, though the rice was a little dry. "
-            "Parking behind the strip mall is tight so give yourself a few extra minutes."
+        goa = (
+            "Location is great, close to the market and the beach. But the room smelled damp and the wifi kept "
+            "dropping in the evening. We waited almost 40 mins at check-in because the room wasn't ready."
         )
-        self.assertEqual(analyze_review(prod)["prediction"], "real")
-        self.assertEqual(analyze_review(rest)["prediction"], "real")
+        self.assertEqual(analyze_review(delhi)["prediction"], "real")
+        self.assertEqual(analyze_review(goa)["prediction"], "real")
 
-    def test_modern_llm_fakes_detected_across_domains(self):
+    def test_modern_llm_hotel_fakes_detected(self):
         llm_hotel = (
             "Honestly, I had such an amazing stay here! The staff went above and beyond "
             "to make us feel welcome, and the atmosphere felt like a true home away from home. "
             "Everything was spotless and I genuinely cannot recommend this place enough."
         )
-        llm_product = (
-            "I recently purchased this blender and it has completely transformed my morning routine. "
-            "The build quality feels remarkably sturdy, the motor runs surprisingly quiet, and cleanup "
-            "takes less than thirty seconds. Whether you are making smoothies or soups, it delivers "
-            "consistent results every single time."
+        llm_formal = (
+            "While the property is modestly sized, its thoughtfully designed rooms and attentive service make it "
+            "an excellent choice for travelers seeking comfort without breaking the bank. Additionally, the breakfast "
+            "spread consistently delivers fresh, flavorful options, ensuring a delightful start to every day."
         )
-        llm_restaurant = (
-            "An unforgettable dining experience from start to finish. From the moment we walked "
-            "through the door, the warm ambiance and attentive service set the tone for the evening. "
-            "Every dish arrived bursting with flavor and thoughtfully plated. Definitely a must-visit spot!"
-        )
-        llm_balanced = (
-            "We booked this coffee maker hoping for café-quality espresso at home, and it delivered "
-            "on most fronts. While the water reservoir is slightly smaller than expected, the extraction "
-            "pressure and stainless build make it an excellent choice for daily drinkers seeking "
-            "reliability without breaking the bank."
-        )
-
-        for name, txt in [
-            ("llm_hotel", llm_hotel),
-            ("llm_product", llm_product),
-            ("llm_restaurant", llm_restaurant),
-            ("llm_balanced", llm_balanced),
-        ]:
+        for name, txt in [("llm_hotel", llm_hotel), ("llm_formal", llm_formal)]:
             with self.subTest(case=name):
                 res = analyze_review(txt)
                 self.assertEqual(res["prediction"], "fake", msg=f"{name} -> {res['p_fake']}")
@@ -114,8 +95,8 @@ class FakeReviewDetectorTests(unittest.TestCase):
 
     def test_predict_endpoint_schema_and_non_overlapping_spans(self):
         text = (
-            "From start to finish, this blender exceeded my expectations, offering effortless "
-            "performance every single time. While the cord is slightly short, the motor is remarkably quiet."
+            "From start to finish, this hotel exceeded my expectations, offering effortless "
+            "check-in every single time. While the lobby is slightly small, the staff are remarkably attentive."
         )
         res = self.client.post("/predict", json={"text": text})
         self.assertEqual(res.status_code, 200)
