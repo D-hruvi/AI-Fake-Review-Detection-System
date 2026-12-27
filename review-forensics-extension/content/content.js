@@ -29,6 +29,7 @@
     reading: false,       // auto-reading more review pages
     autoReadDone: false,  // review pages are read once, when the panel is first opened
     pageNote: "",         // shown when the site stops loading more pages
+    allRead: false,       // we reached the last review page
     priorities: new Set(),   // topics the user cares about; kept in this browser only
     expanded: new Set(),     // ids of the sections the user has opened
   };
@@ -82,6 +83,12 @@
         const id = prev ? prev.id : String(state.nextId++);
         state.items.set(id, { id, text, rating, res: null });
         fresh.push({ id, text, rating });
+      }
+
+      if (!state.items.size) {
+        state.status = "error";
+        state.error = "The ratings shown here have no written comments, so there is nothing to check.";
+        return;
       }
 
       if (fresh.length) {
@@ -158,7 +165,9 @@
   // Only one page of reviews (10 on MakeMyTrip) is on screen at a time. When the user opens
   // the panel we click "next" through the pages, like a person would, until the verdict is
   // clear: a few pages for most hotels, up to MAX_PAGES for close calls. We never call the site's private APIs.
-  const cardTexts = async () => (await S.findReviewCards()).cards.map((c) => S.extractReview(c).text).join("|");
+  // The whole card (with the guest's name), because star-only ratings all have the same text.
+  const cardTexts = async () => (await S.findReviewCards()).cards.map((c) => c.innerText).join("|");
+  const anyWritten = async () => (await S.findReviewCards()).cards.some((c) => S.extractReview(c).text);
 
   // Wait until the site shows the requested page with new, fully rendered reviews: page number
   // matches, the review list is non-empty and different from before, and it has stopped
@@ -182,6 +191,7 @@
     const stale = () => run !== state.run; // the user moved on to another hotel
     state.reading = true;
     state.pageNote = "";
+    state.allRead = false;
     state.pagesDone = 0;
     render();
     try {
@@ -195,7 +205,8 @@
         if (stale()) break;
         const cur = S.currentPage();
         const before = await cardTexts();
-        if (stale() || cur == null || !S.goToPage(cur + 1)) break;  // last page reached
+        if (stale() || cur == null) break;
+        if (!S.goToPage(cur + 1)) { state.allRead = true; break; }  // last page reached
         const loaded = await waitForPage(cur + 1, before);
         if (stale()) break;
         if (!loaded) {
@@ -204,6 +215,8 @@
           state.pageNote = "The site didn't load more reviews. Open the next review page yourself and we'll include it.";
           break;
         }
+        // The default order puts written reviews first, so a page of star-only ratings is the end.
+        if (!(await anyWritten())) break;
         while (scanning) await sleep(100);
         await scan();
         if (stale() || state.status === "error") break;
@@ -504,12 +517,11 @@
     }
 
     const n = nChecked;
-    const total = site.count ? ` of ${site.count.toLocaleString()}` : "";
     // "read" = every review collected; "checked" = long enough (8+ words) for the detector.
     const nRead = state.shown?.nRead || 0;
     const shortNote = nRead > n ? ` (${nRead - n} too short to judge)` : "";
     const footText = busy && !s ? "This can take about a minute."
-      : nRead ? `Read ${nRead}${total} reviews${shortNote}.` : "Only reviews shown on this page are checked.";
+      : nRead ? `Read ${state.allRead ? `all ${nRead}` : nRead} written reviews${shortNote}.${site.count ? ` This hotel has ${site.count.toLocaleString()} ratings; some may have no comment.` : ""}` : "Only reviews shown on this page are checked.";
     root.innerHTML = `<style>${CSS}</style>
       <div class="panel">
         <div class="head">
@@ -566,6 +578,7 @@
     state.status = "idle";
     state.autoReadDone = false;
     state.pageNote = "";
+    state.allRead = false;
     state.expanded.clear();
   }
 

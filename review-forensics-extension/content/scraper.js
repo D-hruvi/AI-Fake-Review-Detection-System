@@ -27,6 +27,8 @@
       ],
       body: ['.reviewText'],
       title: ['.userRvs__itemHdr p'],
+      // Shown in place of the guest's words when they left only a star rating.
+      noComment: /^this review does not contain any comments\.?$/i,
       rating: ['.userRvs__rtng'],
       siteRating: ['.ovrlRating__rating'],
       siteCategory: '.ratingCat__listItem',
@@ -195,6 +197,7 @@
     const bodyEl = firstIn(card, a?.body);
     if (bodyEl) {
       let text = (bodyEl.innerText || "").replace(/\s+/g, " ").trim();
+      if (a.noComment?.test(text)) return { text: "", rating: null }; // star rating only, nothing to read
       const title = (firstIn(card, a.title)?.innerText || "").replace(/\s+/g, " ").trim();
       if (title && words(title) <= 14 && !text.toLowerCase().startsWith(title.toLowerCase())) {
         text = `${endSentence(title)} ${text}`;
@@ -264,7 +267,7 @@
   function goToPage(target) {
     const pg = document.querySelector(adapter()?.pagination || "#none");
     if (!pg) return false;
-    const links = [...pg.querySelectorAll("a")];
+    const links = [...pg.querySelectorAll("a:not(.disabled)")]; // "⟩" stays on the last page, disabled
     const exact = links.find((l) => l.textContent.trim() === String(target));
     const cur = currentPage();
     const step = cur != null && target === cur + 1 ? links.find((l) => l.textContent.trim() === "⟩") : null;

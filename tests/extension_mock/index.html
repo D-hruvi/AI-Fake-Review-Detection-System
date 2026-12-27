@@ -42,6 +42,7 @@
 <script>
   // ---------- fake review data: N pages x 10, two short ones per page ----------
   // ?pages=14   number of review pages
+  // ?written=10 only the first 10 ratings have a comment; the rest show the site's placeholder
   // ?fakes=0.2  override the detector: this share of reviews is "fake", the rest "real"
   // ?old=1      act like the server before 1.5.0 (no confidence, recommendation or quotes)
   const Q = new URLSearchParams(location.search);
@@ -61,8 +62,11 @@
       const text = i >= 8
         ? `Good stay ${n}.`                                                         // too short to judge
         : `Review ${n}: the ${topic} ${mood}. The ${other} was okay for a ${2 + (n % 4)} night trip with family, and we would consider coming back.`;
-      page.push({ rating, title: rating >= 4 ? "Good Stay" : "Average Stay", text });
+      page.push(n < +(Q.get("written") || Infinity)
+        ? { rating, title: rating >= 4 ? "Good Stay" : "Average Stay", text }
+        : { rating, title: rating === 5 ? "Excellent" : rating === 4 ? "Good" : "Average", text: "This review does not contain any comments" });
     }
+    page.forEach((r, i) => { r.name = `Guest ${p * 10 + i}`; });
     PAGES.push(page);
   }
 
@@ -70,7 +74,7 @@
   let current = 1;
   const list = document.getElementById("list");
   const card = (r) => `<div class="userRvs__item"><div class="userRvs__itemHdr"><span class="userRvs__rtng">${r.rating}.0</span>
-      <div class="flexOne"><p>${r.title}</p></div></div>
+      <div class="flexOne"><p>${r.title}</p><span>${r.name}</span></div></div>
       <div class="reviewTextContainer"><p class="reviewText">${r.text}</p></div>
       <span>Travel Month:</span> <span>Nov 2026</span></div>`;
   function renderPag() {
@@ -78,8 +82,7 @@
     const nums = [];
     for (let k = start; k < start + 5 && k <= PAGES.length; k++) nums.push(k);
     document.getElementById("pag").innerHTML = ["«", "⟨", ...nums, "⟩", "»"]
-      .filter((x) => !(x === "⟩" && current === PAGES.length))
-      .map((x) => `<li><a href="#" class="${x === current ? "active" : ""}" data-p="${x}">${x}</a></li>`).join("");
+      .map((x) => `<li><a href="#" class="${x === current ? "active" : ("«⟨".includes(x) && current === 1) || ("⟩»".includes(x) && current === PAGES.length) ? "disabled" : ""}" data-p="${x}">${x}</a></li>`).join("");
   }
   async function show(p) {
     current = p;
@@ -122,7 +125,7 @@
             case "analyze": {
               const { results } = await post("/api/analyze_batch", { summarize: false, reviews: msg.reviews });
               if (Q.has("fakes")) for (const r of results) if (r.prediction !== "too_short") {
-                const n = +(msg.reviews.find((m) => String(m.id) === r.id).text.match(/Review (\d+)/)[1]);
+                const n = +(msg.reviews.find((m) => String(m.id) === r.id).text.match(/Review (\d+)/)?.[1] ?? 99);
                 r.prediction = ((n * 37) % 100) / 100 < +Q.get("fakes") ? "fake" : "real";
               }
               return { ok: true, results };
