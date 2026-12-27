@@ -26,9 +26,10 @@ async function refresh() {
     const s = await chrome.tabs.sendMessage(tab.id, { type: "rf:status" });
     if (!s?.activated) $("pageInfo").textContent = "Not scanned yet on this page.";
     else if (s.status === "error") $("pageInfo").textContent = s.error;
+    else if (s.busy) $("pageInfo").textContent = `Reading reviews… ${s.count} so far.`;
     else if (s.reputation) $("pageInfo").innerHTML =
-      `Reputation: <b>${s.reputation.label}</b>${s.rating != null ? ` · ${s.rating}★ from real guests` : ""}`;
-    else $("pageInfo").textContent = "Checking reviews…";
+      `Reputation: <b>${s.reputation.label}</b>${s.rating != null ? ` · ${s.rating}★ from genuine-looking reviews` : ""}`;
+    else $("pageInfo").textContent = "Click “Check this hotel” to see the result.";
   } catch {
     $("pageInfo").textContent = "Not scanned yet on this page.";
   }

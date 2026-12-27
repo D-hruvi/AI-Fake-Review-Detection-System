@@ -13,7 +13,12 @@
   const state = {
     items: new Map(), // id -> { text, rating, res }
     nextId: 1,
-    summary: null,
+    summary: null,        // working result, may still change while pages are being read
+    shown: null,          // the result on screen; replaced only once reading has finished
+    dirty: false,         // reviews were scored since the last summary
+    run: 0,               // bumped on reset so work for a previous hotel is dropped
+    pagesDone: 0,
+    pagesTotal: 0,
     status: "idle", // idle | loading | done | error
     error: "",
     autoExpand: true,
@@ -48,18 +53,19 @@
   async function scan() {
     if (scanning) { rescanQueued = true; return; }
     scanning = true;
+    const run = state.run;
+    const fresh = [];
     try {
       const { cards } = await S.findReviewCards();
       if (!cards.length) {
         if (!state.items.size) {
           state.status = "error";
           state.error = "We couldn't find reviews yet. Scroll down to the reviews (or open “All reviews”) and we'll check them automatically.";
-        }
+        } else state.status = "done";
         return;
       }
       if (state.autoExpand) await S.expandTruncated(cards);
 
-      const fresh = [];
       for (const card of cards) {
         const { text, rating } = S.extractReview(card);
         if (!text) continue;
@@ -75,25 +81,50 @@
       }
 
       if (fresh.length) {
-        if (!state.summary) { state.status = "loading"; render(); }
+        if (!state.shown) { state.status = "loading"; render(); }
         const r = await send({ type: "analyze", reviews: fresh });
+        if (run !== state.run) return;
         if (!r.ok) throw new Error(r.error);
         for (const res of r.results) {
           const it = state.items.get(String(res.id));
           if (it) it.res = res;
         }
-        await refreshSummary(false);
+        state.dirty = true;
       }
+      // While reading several pages, summarise once at the end (see readMorePages).
+      if (state.dirty && !state.reading) await refreshSummary(false);
+      if (run !== state.run) return;
       state.status = "done";
       state.error = "";
     } catch (e) {
+      if (run !== state.run) return;
+      // Forget reviews that were not scored, so the next scan tries them again.
+      for (const f of fresh) if (!state.items.get(f.id)?.res) state.items.delete(f.id);
       state.status = "error";
       state.error = friendlyError(e.message || String(e));
     } finally {
-      render();
       scanning = false;
+      settle();
+      render();
       if (rescanQueued) { rescanQueued = false; setTimeout(scan, 300); }
+      startFirstRead();
     }
+  }
+
+  // Put the working result on screen, but only when no more pages are about to be read:
+  // a verdict that changes on every page is confusing.
+  function settle() {
+    if (state.reading || !state.summary || state.dirty) return;
+    if (!state.autoReadDone && S.currentPage() != null) return;
+    state.shown = { summary: state.summary, nRead: state.items.size };
+  }
+
+  // First time the panel is open with reviews on the page: read the first few pages.
+  function startFirstRead() {
+    if (!state.open || state.autoReadDone || state.reading || scanning) return;
+    if (state.status !== "done" || !state.items.size || S.currentPage() == null) return;
+    state.autoReadDone = true;
+    readMorePages();
   }
 
   function friendlyError(msg) {
@@ -102,13 +133,16 @@
   }
 
   async function refreshSummary(useLlm) {
+    const run = state.run;
     const reviews = [...state.items.values()]
       .filter((it) => it.res)
       .map((it) => ({ text: it.text, prediction: it.res.prediction, rating: it.rating }));
     if (!reviews.length) return;
     const r = await send({ type: "summarize", payload: { hotel_name: S.getHotelName(), use_llm: useLlm, reviews } });
+    if (run !== state.run) return;
     if (!r.ok) throw new Error(r.error);
     state.summary = r.summary;
+    state.dirty = false;
   }
 
   // ============================== MORE PAGES ==============================
@@ -135,28 +169,43 @@
 
   async function readMorePages(pages = PAGES_PER_ROUND) {
     if (state.reading || S.currentPage() == null) return;
+    const run = state.run;
+    const stale = () => run !== state.run; // the user moved on to another hotel
     state.reading = true;
     state.pageNote = "";
+    state.pagesDone = 0;
+    state.pagesTotal = pages;
     render();
     try {
       for (let i = 0; i < pages; i++) {
         const cur = S.currentPage();
         const before = await cardTexts();
-        if (cur == null || !S.goToPage(cur + 1)) break;       // last page reached
-        if (!(await waitForPage(cur + 1, before))) {
+        if (stale() || cur == null || !S.goToPage(cur + 1)) break;  // last page reached
+        const loaded = await waitForPage(cur + 1, before);
+        if (stale()) break;
+        if (!loaded) {
           // The site did not load the next page (slow, or it is limiting automated clicks).
           // Stop instead of clicking again; the user can still page manually and we pick it up.
           state.pageNote = "The site didn't load more reviews. Open the next review page yourself and we'll include it.";
           break;
         }
+        while (scanning) await sleep(100);
         await scan();
-        while (scanning) await sleep(200);
-        if (state.status === "error") break;
-        await sleep(2500);                                     // gentle pace between pages
+        if (stale() || state.status === "error") break;
+        state.pagesDone = i + 1;
+        render();
+        if (i < pages - 1) await sleep(2500);                       // gentle pace between pages
       }
+      while (scanning) await sleep(100);
+      if (!stale() && state.dirty) await refreshSummary(false);
+    } catch (e) {
+      if (!stale()) { state.status = "error"; state.error = friendlyError(e.message || String(e)); }
     } finally {
-      state.reading = false;
-      render();
+      if (!stale()) {
+        state.reading = false;
+        settle();
+        render();
+      }
     }
   }
 
@@ -182,7 +231,6 @@
                 padding: 10px 16px 10px 12px; cursor: pointer; box-shadow: 0 6px 24px rgba(0,0,0,.22); font: 500 13px/1 inherit; }
     .ico { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 12px; }
     .launcher .muted { opacity: .7; font-weight: 400; }
-    .busy { animation: pulse 1.1s infinite; } @keyframes pulse { 50% { opacity: .35 } }
     .panel { width: 360px; max-height: min(80vh, 680px); overflow: auto; background: #fbfaf7; border: 1px solid #d8d4c8;
              border-radius: 10px; box-shadow: 0 12px 44px rgba(0,0,0,.25); }
     .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; padding: 16px 18px 0; }
@@ -214,6 +262,15 @@
     .btns { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
     .rating small { font-size: 11.5px; color: #8b877c; }
     .rating.site { margin-top: 6px; } .rating.site b { font-size: 16px; color: #565348; }
+    .load { text-align: center; padding: 26px 0 10px; } .lt { font-size: 16px; font-weight: 600; margin-top: 14px; }
+    .spin { display: inline-block; width: 34px; height: 34px; border-radius: 50%; border: 3px solid #e2ddd0; border-top-color: #8a6d3b;
+            animation: spin 1s linear infinite; }
+    .spin.small { width: 18px; height: 18px; border-width: 2px; }
+    @keyframes spin { to { transform: rotate(360deg) } }
+    @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+    .bar { height: 5px; border-radius: 3px; background: #e2ddd0; overflow: hidden; margin-top: 10px; }
+    .bar i { display: block; height: 100%; background: #8a6d3b; }
+    .upd { font-size: 12.5px; line-height: 1.45; color: #565348; margin-bottom: 14px; }
     .early { margin-top: 8px; font-size: 12px; color: #8a5a18; }
   `;
 
@@ -224,18 +281,19 @@
   function render() {
     if (!state.activated) return;
     if (!host.isConnected) document.documentElement.append(host);
-    const s = state.summary;
-    const rep = s?.reputation || { level: "unknown", label: "Checking reviews…" };
+    const s = state.shown?.summary;
+    const rep = s?.reputation || { level: "unknown", label: "" };
     const lv = LEVEL[rep.level] || LEVEL.unknown;
-    const loading = state.status === "loading" && !s;
+    const busy = state.reading || (state.status === "loading" && !s);
+    const failed = state.status === "error" && !s && !state.reading;
 
     if (!state.open) {
       const rt = s?.ratings?.genuine_only_avg;
       root.innerHTML = `<style>${CSS}</style>
         <button class="launcher" id="open" title="See how much you can trust this hotel's reviews">
-          <span class="ico ${loading ? "busy" : ""}" style="background:${lv.bg};color:${lv.color}">${lv.icon}</span>
-          ${state.status === "error" && !s ? "Review check" : loading ? "Checking reviews…" : `Reputation: ${esc(rep.label)}`}
-          ${rt != null ? `<span class="muted">· ${rt}★ from ${s.stats?.analyzed || 0} checked</span>` : ""}
+          ${busy ? `<span class="spin small"></span>` : `<span class="ico" style="background:${lv.bg};color:${lv.color}">${s ? lv.icon : "?"}</span>`}
+          ${busy ? "Reading reviews…" : s ? `Reputation: ${esc(rep.label)}` : "Check these reviews"}
+          ${rt != null && !busy ? `<span class="muted">· ${rt}★ from ${s.stats?.analyzed || 0} checked</span>` : ""}
         </button>`;
       root.getElementById("open").onclick = openPanel;
       return;
@@ -243,11 +301,16 @@
 
     const nChecked = s?.stats?.analyzed || 0;
     const site = S.getSiteRating();
+    const pct = state.reading ? Math.round(100 * (state.pagesDone + 1) / (state.pagesTotal + 1)) : 8;
+    const progress = `<div class="bar"><i style="width:${pct}%"></i></div>`;
     let content;
     if (!s) {
-      content = state.status === "error"
+      content = failed
         ? `<div class="msg err">${esc(state.error)}</div>`
-        : `<div class="msg">Reading the reviews on this page… The first check can take up to a minute.</div>`;
+        : `<div class="load" role="status"><span class="spin"></span>
+            <div class="lt">Reading the reviews</div>
+            <div class="msg">${state.items.size ? `${state.items.size} read so far. ` : ""}You'll see the result once we've finished.</div>
+            ${progress}</div>`;
     } else {
       const r = s.ratings || {};
       let ratingRow = "";
@@ -258,10 +321,10 @@
       }
       if (site.rating != null) {
         ratingRow += `<div class="rating site"><span>Rating shown on this site${site.count ? `<br><small>${site.count.toLocaleString()} ratings</small>` : ""}</span>
-          <span><b>${site.rating}★</b></span></div>`;
+          <span><b>${site.rating.toFixed(1)}★</b></span></div>`;
       }
       const early = nChecked > 0 && nChecked < 20
-        ? `<div class="early">Early read: only ${nChecked} reviews checked${state.reading ? ", reading more…" : ". Check more for a firmer answer."}</div>` : "";
+        ? `<div class="early">Early read: only ${nChecked} reviews checked. Check more for a firmer answer.</div>` : "";
       const list = (items, color) => items.length
         ? `<ul>${items.map((h) => `<li><div class="a"><span class="dot" style="background:${color}"></span>${esc(h.aspect)}</div><div class="q">“${esc(h.quote)}”</div></li>`).join("")}</ul>`
         : `<div class="msg">Nothing stands out yet.</div>`;
@@ -273,6 +336,7 @@
             (very effusive, praising staff by name, no complaints). They count for less in the rating.</div>` : "";
 
       content = `
+        ${state.reading ? `<div class="upd" role="status">Reading more reviews (${state.items.size} so far). The result below updates when we've finished.${progress}</div>` : ""}
         <div class="rep" style="background:${lv.bg}">
           <span class="ico" style="background:${lv.color}">${lv.icon}</span>
           <div><div class="t">How much you can trust these reviews</div>
@@ -284,7 +348,7 @@
         <h3>What guests experience</h3>
         <p class="verdict serif">${esc(s.verdict)}</p>
         ${state.llmAvailable && s.verdict_source !== "llm"
-          ? `<button class="link" id="llm" style="margin-top:6px" ${state.llmLoading ? "disabled" : ""}>${state.llmLoading ? "Writing…" : "Get a written summary"}</button>` : ""}
+          ? `<button class="link" id="llm" style="margin-top:6px" ${state.llmLoading || state.reading ? "disabled" : ""}>${state.llmLoading ? "Writing…" : "Get a written summary"}</button>` : ""}
         <h3>Guests like</h3>${list(hl.loves, "#2f5d43")}
         <h3>Guests complain about</h3>${list(hl.complaints, "#a3402c")}
         ${state.pageNote ? `<div class="msg">${esc(state.pageNote)}</div>` : ""}
@@ -294,10 +358,9 @@
     const n = nChecked;
     const total = site.count ? ` of ${site.count.toLocaleString()}` : "";
     // "read" = every review collected; "checked" = long enough (8+ words) for the detector.
-    const nRead = state.items.size;
+    const nRead = state.shown?.nRead || 0;
     const shortNote = nRead > n ? ` (${nRead - n} too short to judge)` : "";
-    const footText = state.reading
-      ? `Reading review page ${S.currentPage() ?? ""}… ${nRead} reviews read so far.`
+    const footText = busy && !s ? "The first check can take up to a minute."
       : nRead ? `Read ${nRead}${total} reviews${shortNote}. More reviews give a firmer answer.` : "Only reviews shown on this page are checked.";
     root.innerHTML = `<style>${CSS}</style>
       <div class="panel">
@@ -310,7 +373,7 @@
           <div class="foot">
             <span>${footText}</span>
             <span class="btns">
-              ${hasNextPage() ? `<button class="link" id="more">Check ${PAGES_PER_ROUND * 10} more</button>` : ""}
+              ${s && hasNextPage() ? `<button class="link" id="more">Check ${PAGES_PER_ROUND * 10} more</button>` : ""}
               <button class="link" id="refresh" ${state.status === "loading" || state.reading ? "disabled" : ""}>Refresh</button>
             </span>
           </div>
@@ -318,13 +381,13 @@
       </div>`;
 
     root.getElementById("close").onclick = () => { state.open = false; render(); };
-    root.getElementById("refresh").onclick = () => scan();
+    root.getElementById("refresh").onclick = () => { state.status = "loading"; render(); scan(); };
     const more = root.getElementById("more");
     if (more) more.onclick = () => readMorePages();
     const llm = root.getElementById("llm");
     if (llm) llm.onclick = async () => {
       state.llmLoading = true; render();
-      try { await refreshSummary(true); } catch (e) { state.error = friendlyError(e.message); }
+      try { await refreshSummary(true); settle(); } catch (e) { state.error = friendlyError(e.message); }
       state.llmLoading = false; render();
     };
   }
@@ -339,8 +402,13 @@
   }
 
   function resetState() {
+    state.run++;
     state.items.clear();
     state.summary = null;
+    state.shown = null;
+    state.dirty = false;
+    state.reading = false;
+    state.error = "";
     state.status = "idle";
     state.autoReadDone = false;
     state.pageNote = "";
@@ -354,15 +422,10 @@
     moTimer = setTimeout(scan, 1500); // new reviews loaded (scroll, "load more", review modal)
   });
 
-  async function openPanel() {
+  function openPanel() {
     state.open = true;
     render();
-    if (state.autoReadDone) return;
-    while (scanning) await sleep(200);
-    if (state.items.size && state.items.size < PAGES_PER_ROUND * 10) {
-      state.autoReadDone = true;
-      readMorePages();
-    }
+    startFirstRead(); // if a scan is still running, it starts the read when it finishes
   }
 
   async function activate() {
@@ -397,7 +460,8 @@
     if (msg.type === "rf:pick") { (state.activated ? Promise.resolve() : activate()).then(pick); reply({ ok: true }); }
     if (msg.type === "rf:status") {
       reply({ activated: state.activated, status: state.status, error: state.error, count: state.items.size,
-              reputation: state.summary?.reputation || null, rating: state.summary?.ratings?.genuine_only_avg ?? null });
+              busy: state.reading || state.status === "loading",
+              reputation: state.shown?.summary.reputation || null, rating: state.shown?.summary.ratings?.genuine_only_avg ?? null });
     }
   });
 
