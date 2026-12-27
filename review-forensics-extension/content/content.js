@@ -117,6 +117,22 @@
   // on ~50 reviews instead of 10. We never call the site's private APIs.
   const cardTexts = async () => (await S.findReviewCards()).cards.map((c) => S.extractReview(c).text).join("|");
 
+  // Wait until the site shows the requested page with new, fully rendered reviews: page number
+  // matches, the review list is non-empty and different from before, and it has stopped
+  // changing for a moment (sites often show an empty/loading list or render cards in batches).
+  async function waitForPage(target, before, timeoutMs = 15000) {
+    const deadline = Date.now() + timeoutMs;
+    let last = null, stableSince = 0;
+    while (Date.now() < deadline) {
+      await sleep(250);
+      const tx = await cardTexts();
+      if (S.currentPage() !== target || !tx || tx === before) { last = null; continue; }
+      if (tx !== last) { last = tx; stableSince = Date.now(); continue; }
+      if (Date.now() - stableSince >= 800) return true;
+    }
+    return false;
+  }
+
   async function readMorePages(pages = PAGES_PER_ROUND) {
     if (state.reading || S.currentPage() == null) return;
     state.reading = true;
@@ -127,9 +143,7 @@
         const cur = S.currentPage();
         const before = await cardTexts();
         if (cur == null || !S.goToPage(cur + 1)) break;       // last page reached
-        let t = 0;
-        for (; t < 75 && (await cardTexts()) === before; t++) await sleep(200);
-        if (t >= 75) {
+        if (!(await waitForPage(cur + 1, before))) {
           // The site did not load the next page (slow, or it is limiting automated clicks).
           // Stop instead of clicking again; the user can still page manually and we pick it up.
           state.pageNote = "The site didn't load more reviews. Open the next review page yourself and we'll include it.";
@@ -279,9 +293,12 @@
 
     const n = nChecked;
     const total = site.count ? ` of ${site.count.toLocaleString()}` : "";
+    // "read" = every review collected; "checked" = long enough (8+ words) for the detector.
+    const nRead = state.items.size;
+    const shortNote = nRead > n ? ` (${nRead - n} too short to judge)` : "";
     const footText = state.reading
-      ? `Reading review page ${S.currentPage() ?? ""}… ${n} reviews checked so far.`
-      : n ? `Checked ${n}${total} reviews. More reviews give a firmer answer.` : "Only reviews shown on this page are checked.";
+      ? `Reading review page ${S.currentPage() ?? ""}… ${nRead} reviews read so far.`
+      : nRead ? `Read ${nRead}${total} reviews${shortNote}. More reviews give a firmer answer.` : "Only reviews shown on this page are checked.";
     root.innerHTML = `<style>${CSS}</style>
       <div class="panel">
         <div class="head">

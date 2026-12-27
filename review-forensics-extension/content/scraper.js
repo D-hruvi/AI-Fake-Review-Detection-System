@@ -47,7 +47,9 @@
   const words = (s) => (s || "").trim().split(/\s+/).filter(Boolean).length;
   const visible = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
   const isOurs = (el) => !!el.closest(`[${UI_ATTR}]`);
-  const siteKey = () => location.hostname.replace(/^www\./, "");
+  // window.__rfTestHost lets the local test page (tests/extension_mock) use a site adapter. In the
+  // real extension the content script runs in an isolated world, so a web page cannot set it.
+  const siteKey = () => (window.__rfTestHost || location.hostname).replace(/^www\./, "");
   const adapter = () => {
     const h = siteKey();
     return Object.entries(ADAPTERS).find(([k]) => h === k || h.endsWith("." + k))?.[1];
