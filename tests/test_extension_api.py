@@ -110,8 +110,50 @@ class VerdictConfidenceTest(unittest.TestCase):
 
     def test_close_call_names_the_neighbouring_level(self):
         above, below = self.rep(42, 8), self.rep(40, 10)
-        self.assertEqual((above["label"], above["confident"], above["near"]), ("Reliable", False, "Somewhat reliable"))
-        self.assertEqual((below["label"], below["confident"], below["near"]), ("Somewhat reliable", False, "Reliable"))
+        self.assertEqual((above["label"], above["confident"], above["near"]), ("Mostly trustworthy", False, "Partly trustworthy"))
+        self.assertEqual((below["label"], below["confident"], below["near"]), ("Partly trustworthy", False, "Mostly trustworthy"))
+
+
+class DecisionSupportTest(unittest.TestCase):
+    GOOD = "The staff were friendly and helpful. The location is convenient and great for us."
+    DIRTY = "The bathroom was dirty and the sheets were stained. We complained twice about it."
+
+    def summary(self, reviews):
+        return summarize_hotel(reviews, use_llm=False, cutoffs=(82, 65))
+
+    def rev(self, text, rating, prediction="real", **kw):
+        return {"text": text, "rating": rating, "prediction": prediction, **kw}
+
+    def test_good_hotel_is_worth_considering(self):
+        r = self.summary([self.rev(self.GOOD, 5)] * 12)["recommendation"]
+        self.assertEqual(r["level"], "yes")
+        self.assertIn("Staff & Service", r["pros"])
+
+    def test_repeated_concern_lowers_the_recommendation(self):
+        s = self.summary([self.rev(self.GOOD, 5)] * 12 + [self.rev(self.DIRTY, 3)] * 4)
+        self.assertEqual(s["recommendation"]["level"], "mixed")
+        self.assertIn("Cleanliness", s["recommendation"]["cons"])
+
+    def test_one_complaint_is_not_a_pattern(self):
+        s = self.summary([self.rev(self.GOOD, 5)] * 12 + [self.rev(self.DIRTY, 3)])
+        clean = next(a for a in s["aspects"] if a["aspect"] == "Cleanliness")
+        self.assertEqual((clean["sentiment"], clean["negative_guests"]), ("limited", 1))
+        self.assertEqual(s["recommendation"]["level"], "yes")
+
+    def test_untrustworthy_reviews_never_get_a_yes(self):
+        s = self.summary([self.rev(self.GOOD, 5)] * 12 + [self.rev(self.GOOD, 5, "fake")] * 20)
+        self.assertEqual(s["recommendation"]["level"], "caution")
+
+    def test_few_reviews_give_no_recommendation(self):
+        self.assertEqual(self.summary([self.rev(self.GOOD, 5)] * 6)["recommendation"]["level"], "unsure")
+
+    def test_reasons_are_hotel_level_counts(self):
+        s = self.summary([self.rev(self.GOOD, 5)] * 8 + [
+            self.rev(self.GOOD, 5, "fake", signals_breakdown={"llm_style": 0.9, "traditional_bot": 0.2}),
+            self.rev(self.GOOD, 5, "uncertain", signals_breakdown={"llm_style": 0.5, "traditional_bot": 0.5}),
+        ])
+        self.assertEqual([x["count"] for x in s["authenticity_reasons"]], [1, 1])
+        self.assertEqual({frozenset(x) for x in s["authenticity_reasons"]}, {frozenset(("reason", "count"))})
 
 
 if __name__ == "__main__":

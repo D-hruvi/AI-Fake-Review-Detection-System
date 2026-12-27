@@ -29,6 +29,7 @@
       title: ['.userRvs__itemHdr p'],
       rating: ['.userRvs__rtng'],
       siteRating: ['.ovrlRating__rating'],
+      siteCategory: '.ratingCat__listItem',
       siteCount: ['.ovrlRating__subTitle', '[class*="ovrlRating"] .lowText'],
       pagination: '#detpg_review_ratings_pagination',
       hotelName: ['h1', '[id*="hotelName" i]', '[class*="hotelName" i]', '[data-testid*="hotel-name" i]'],
@@ -238,6 +239,22 @@
     return { rating: rating >= 1 && rating <= 5 ? rating : null, count };
   }
 
+  // The site's own category scores (Food 4.3, Cleanliness 4.5, ...), keyed by our topic names.
+  const CATEGORY_TOPICS = [
+    [/clean|hygiene/i, "Cleanliness"], [/food|dining|breakfast/i, "Food"], [/value|money/i, "Value for Money"],
+    [/facilit|amenit/i, "Amenities"], [/staff|service|hospitality/i, "Staff & Service"], [/location/i, "Location"],
+    [/room/i, "Room & Comfort"], [/safety|security/i, "Safety"],
+  ];
+  function getSiteCategories() {
+    const out = {};
+    for (const li of document.querySelectorAll(adapter()?.siteCategory || "#none")) {
+      const [name, score] = [...li.children].map((c) => c.textContent.trim());
+      const topic = CATEGORY_TOPICS.find(([re]) => re.test(name || ""))?.[1];
+      if (topic && !(topic in out) && /^[1-5](\.\d)?$/.test(score || "")) out[topic] = parseFloat(score);
+    }
+    return out;
+  }
+
   // Review pagination, clicked the way a person would (one page at a time).
   function currentPage() {
     const pg = document.querySelector(adapter()?.pagination || "#none");
@@ -355,5 +372,5 @@
     await chrome.storage.local.set({ pickedSelectors });
   }
 
-  window.RFScraper = { findReviewCards, extractReview, expandTruncated, getHotelName, getSiteRating, currentPage, goToPage, startPicker, clearPicked, UI_ATTR, MIN_WORDS };
+  window.RFScraper = { findReviewCards, extractReview, expandTruncated, getHotelName, getSiteRating, getSiteCategories, currentPage, goToPage, startPicker, clearPicked, UI_ATTR, MIN_WORDS };
 })();

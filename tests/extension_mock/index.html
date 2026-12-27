@@ -28,6 +28,12 @@
 <h1>Mock Palm Grove Resort</h1>
 <div class="ovrlRating"><div class="ovrlRating__rating">4.3</div><p class="ovrlRating__subTitle">812 Ratings</p></div>
 <section id="userReviewsSection">
+  <ul class="ratingCat__list">
+    <li class="ratingCat__listItem"><span>Facilities</span><span>4.2</span></li>
+    <li class="ratingCat__listItem"><span>Food</span><span>4.3</span></li>
+    <li class="ratingCat__listItem"><span>Cleanliness</span><span>4.5</span></li>
+    <li class="ratingCat__listItem"><span>Child Friendliness</span><span>4.2</span></li>
+  </ul>
   <div class="userRvs" id="list"></div>
   <div class="newPagination" id="detpg_review_ratings_pagination"><ul class="newPaginationUl" id="pag"></ul></div>
 </section>
@@ -37,7 +43,7 @@
   // ---------- fake review data: N pages x 10, two short ones per page ----------
   // ?pages=14   number of review pages
   // ?fakes=0.2  override the detector: this share of reviews is "fake", the rest "real"
-  // ?old=1      act like a server that does not report verdict confidence
+  // ?old=1      act like the server before 1.5.0 (no confidence, recommendation or quotes)
   const Q = new URLSearchParams(location.search);
   const N_PAGES = +(Q.get("pages") || 14);
   const TOPICS = ["room", "breakfast", "pool", "staff", "location", "bathroom", "wifi", "check-in", "view", "restaurant"];
@@ -123,7 +129,7 @@
             }
             case "summarize": {
               const summary = await post("/api/summarize", msg.payload);
-              if (Q.has("old")) delete summary.reputation.confident;
+              if (Q.has("old")) { delete summary.reputation.confident; delete summary.recommendation; delete summary.authenticity_reasons; summary.aspects.forEach((a) => { delete a.quotes; delete a.guests; }); }
               return { ok: true, summary };
             }
           }

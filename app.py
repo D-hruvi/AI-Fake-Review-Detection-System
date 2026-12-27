@@ -214,6 +214,12 @@ def _parse_rating(val):
     return r if 0 < r <= 5 else None
 
 
+def _parse_signals(val):
+    val = val if isinstance(val, dict) else {}
+    return {k: float(val[k]) for k in ("llm_style", "traditional_bot")
+            if isinstance(val.get(k), (int, float)) and not isinstance(val[k], bool)}
+
+
 @app.route("/api/analyze_batch", methods=["POST"])
 def analyze_batch():
     """
@@ -263,7 +269,7 @@ def analyze_batch():
 def summarize():
     """
     Body: {"hotel_name": str?, "use_llm": bool?,
-           "reviews": [{"text": str, "prediction": str, "rating": float?}, ...]}
+           "reviews": [{"text": str, "prediction": str, "rating": float?, "signals_breakdown": {...}?}, ...]}
     Used by the extension once incremental analysis is done, so reviews loaded
     lazily (infinite scroll, "load more") are folded into one summary.
     """
@@ -279,6 +285,7 @@ def summarize():
             "text": str(r.get("text") or "")[:MAX_REVIEW_CHARS],
             "prediction": r.get("prediction") if r.get("prediction") in allowed else "too_short",
             "rating": _parse_rating(r.get("rating")),
+            "signals_breakdown": _parse_signals(r.get("signals_breakdown")),
         }
         for r in reviews
         if isinstance(r, dict)

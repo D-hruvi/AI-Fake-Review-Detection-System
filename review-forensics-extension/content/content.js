@@ -1,7 +1,7 @@
 // Review Forensics — content script.
 // Reads the reviews on the page, has the detector score them in the background,
-// and shows ONE simple panel: how trustworthy the hotel's reputation is and what
-// real guests experience. Individual reviews are never labelled on the page.
+// and shows ONE panel: how far the reviews can be trusted, whether the hotel looks worth
+// booking, and what guests say about each topic (the user's priorities first). Individual reviews are never labelled on the page.
 (() => {
   if (window.__rfLoaded) return;
   window.__rfLoaded = true;
@@ -29,6 +29,8 @@
     reading: false,       // auto-reading more review pages
     autoReadDone: false,  // review pages are read once, when the panel is first opened
     pageNote: "",         // shown when the site stops loading more pages
+    priorities: new Set(),   // topics the user cares about; kept in this browser only
+    expanded: new Set(),     // ids of the sections the user has opened
   };
   // Read until the server says the verdict is clear, within these limits. An older server that
   // doesn't report confidence gets DEFAULT_PAGES. See scripts/sim_stopping.py.
@@ -143,7 +145,7 @@
     const run = state.run;
     const reviews = [...state.items.values()]
       .filter((it) => it.res)
-      .map((it) => ({ text: it.text, prediction: it.res.prediction, rating: it.rating }));
+      .map((it) => ({ text: it.text, prediction: it.res.prediction, rating: it.rating, signals_breakdown: it.res.signals_breakdown }));
     if (!reviews.length) return;
     const r = await send({ type: "summarize", payload: { hotel_name: S.getHotelName(), use_llm: useLlm, reviews } });
     if (run !== state.run) return;
@@ -229,6 +231,20 @@
     unknown: { color: "#565348", bg: "#ece9e1", icon: "…" },
   };
 
+  // Shown as words as well as colours, so the meaning never depends on colour alone.
+  const TONE = {
+    negative: { label: "Concern", color: "#a3402c", bg: "#f4e2dc", order: 0 },
+    mixed:    { label: "Mixed", color: "#8a5a18", bg: "#f4ebd9", order: 1 },
+    positive: { label: "Positive", color: "#2f5d43", bg: "#dfe9de", order: 2 },
+    limited:  { label: "Few mentions", color: "#565348", bg: "#ece9e1", order: 3 },
+  };
+  const ADVICE = { yes: "#2f5d43", mixed: "#8a5a18", caution: "#a3402c", unsure: "#565348" };
+  const PRIORITIES = [
+    ["Cleanliness", "Cleanliness"], ["Room & Comfort", "Room quality"], ["Safety", "Safety"], ["Staff & Service", "Staff"],
+    ["Location", "Location"], ["Food", "Food"], ["Value for Money", "Value for money"],
+  ];
+  const topicName = (t) => PRIORITIES.find(([topic]) => topic === t)?.[1] || t;
+
   const CSS = `
     :host { all: initial; position: fixed; right: 18px; bottom: 18px; z-index: 2147483000;
             font-family: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif; color: #1b2027; }
@@ -250,16 +266,31 @@
     .rep .t { font-size: 12px; color: #565348; }
     .rep .l { font-size: 20px; font-weight: 600; margin: 1px 0 3px; }
     .rep .m { font-size: 13px; line-height: 1.45; }
-    .rating { display: flex; justify-content: space-between; align-items: baseline; margin: 14px 2px 4px; font-size: 13px; color: #565348; }
-    .rating b { font-size: 22px; color: #1b2027; } .rating s { color: #8b877c; }
     h3 { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: #565348; margin: 18px 0 8px; font-weight: 600; }
     .verdict { font-size: 15px; line-height: 1.55; margin: 0; }
-    ul { list-style: none; margin: 0; padding: 0; }
-    li { padding: 8px 0; border-top: 1px solid #ece9e1; font-size: 13px; line-height: 1.45; }
-    li:first-child { border-top: none; }
-    li .a { font-weight: 600; display: flex; gap: 6px; align-items: center; }
-    li .q { color: #565348; font-style: italic; margin-top: 2px; }
-    .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+    .pct { font-size: 13px; line-height: 1.45; } .pct b { font-size: 24px; margin-right: 4px; }
+    .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+    .tile { border: 1px solid #e2ddd0; border-radius: 8px; padding: 8px 10px; font-size: 12px; color: #565348; }
+    .tile b { display: block; font-size: 18px; color: #1b2027; }
+    .adv { font-size: 17px; font-weight: 600; margin-bottom: 4px; }
+    .pc { font-size: 13px; line-height: 1.5; margin: 2px 0; } .pc b { font-weight: 600; }
+    .small { font-size: 11.5px; line-height: 1.45; color: #6f6b60; margin-top: 6px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip { border: 1px solid #cfc9ba; background: #fff; color: #1b2027; border-radius: 999px; padding: 5px 10px; font: 500 12px/1.2 inherit; cursor: pointer; }
+    .chip[aria-pressed="true"] { background: #1b2027; border-color: #1b2027; color: #fbfaf7; }
+    button:focus-visible, summary:focus-visible { outline: 2px solid #8a6d3b; outline-offset: 2px; }
+    details { border-top: 1px solid #ece9e1; } details:first-of-type { border-top: none; }
+    summary { list-style: none; cursor: pointer; padding: 9px 0; font-size: 13px; line-height: 1.4; }
+    summary::-webkit-details-marker { display: none; }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .row b { font-weight: 600; } .row b::before { content: "▸"; display: inline-block; width: 14px; color: #8b877c; font-weight: 400; }
+    details[open] > summary .row b::before { content: "▾"; }
+    .sub { color: #565348; font-size: 12px; margin: 2px 0 0 14px; }
+    .tag { border-radius: 999px; padding: 2px 8px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+    .q { border-left: 3px solid; padding: 1px 0 1px 9px; margin: 0 0 9px 14px; font-size: 13px; line-height: 1.45; }
+    .q small { display: block; color: #6f6b60; }
+    .count { display: flex; justify-content: space-between; font-size: 13px; padding: 4px 0 0 14px; }
+    .why { font-size: 12.5px; line-height: 1.45; margin: 0 0 6px 14px; color: #565348; }
     .msg { font-size: 13px; line-height: 1.5; color: #565348; padding: 6px 0; }
     .msg.err { color: #a3402c; }
     .foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 16px; padding-top: 12px;
@@ -267,8 +298,6 @@
     .link { background: none; border: none; color: #8a6d3b; font: 600 12px inherit; cursor: pointer; padding: 0; white-space: nowrap; }
     .link:disabled { opacity: .5; cursor: default; }
     .btns { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
-    .rating small { font-size: 11.5px; color: #8b877c; }
-    .rating.site { margin-top: 6px; } .rating.site b { font-size: 16px; color: #565348; }
     .load { text-align: center; padding: 26px 0 10px; } .lt { font-size: 16px; font-weight: 600; margin-top: 14px; }
     .spin { display: inline-block; width: 34px; height: 34px; border-radius: 50%; border: 3px solid #e2ddd0; border-top-color: #8a6d3b;
             animation: spin 1s linear infinite; }
@@ -284,8 +313,85 @@
   host.setAttribute(UI, "panel");
   const root = host.attachShadow({ mode: "open" });
 
+  // One expandable topic: how many guests liked or disliked it, the site's own score, and quotes.
+  function topicRow(a, siteScore, isPriority) {
+    const t = TONE[a.sentiment] || TONE.limited;
+    const quotes = a.quotes || [];
+    const parts = [];
+    if (a.guests != null) {
+      parts.push(`${a.positive_guests} positive, ${a.negative_guests} negative`);
+    }
+    if (siteScore != null) parts.push(`site score ${siteScore.toFixed(1)}`);
+    const worst = isPriority && quotes.find((q) => q.tone === "negative");
+    const quote = (q) => `<div class="q" style="border-color:${TONE[q.tone].color}">“${esc(q.text)}”
+      <small>${q.tone === "negative" ? "Complaint" : "Praise"}${q.rating ? ` from a ${q.rating}★ review` : ""}</small></div>`;
+    const id = `t:${a.aspect}`;
+    return `<details data-id="${esc(id)}" ${state.expanded.has(id) ? "open" : ""}>
+      <summary><span class="row"><b>${esc(topicName(a.aspect))}</b><span class="tag" style="color:${t.color};background:${t.bg}">${t.label}</span></span>
+        ${parts.length ? `<div class="sub">${parts.join(" · ")}</div>` : ""}</summary>
+      ${quotes.filter((q) => q !== worst).map(quote).join("")
+        || (worst ? "" : `<div class="why">No clear quotes about this.</div>`)}
+    </details>${worst ? quote(worst) : ""}`;
+  }
+
+  function topicsHtml(s) {
+    const site = S.getSiteCategories();
+    const order = (a) => (TONE[a.sentiment] || TONE.limited).order;
+    const all = [...(s.aspects || [])].sort((a, b) => order(a) - order(b)); // concerns first
+    const mine = all.filter((a) => state.priorities.has(a.aspect));
+    const rest = all.filter((a) => !state.priorities.has(a.aspect));
+    const missing = [...state.priorities].filter((t) => !all.some((a) => a.aspect === t));
+    return `
+      <h3>What matters most to you?</h3>
+      <div class="chips">${PRIORITIES.map(([topic, label]) =>
+        `<button class="chip" id="p:${esc(topic)}" data-topic="${esc(topic)}" aria-pressed="${state.priorities.has(topic)}">${esc(label)}</button>`).join("")}</div>
+      ${state.priorities.size ? `<h3>Your priorities</h3>${mine.map((a) => topicRow(a, site[a.aspect], true)).join("")}
+        ${missing.length ? `<div class="msg">No opinions about ${esc(missing.map((t) => topicName(t).toLowerCase()).join(", "))} in the reviews we read.</div>` : ""}` : ""}
+      <h3>${state.priorities.size ? "Other topics" : "What guests say"}</h3>
+      ${rest.map((a) => topicRow(a, site[a.aspect], false)).join("") || `<div class="msg">Nothing else stands out.</div>`}`;
+  }
+
+  function adviceHtml(s) {
+    const rec = s.recommendation;
+    if (!rec) return `<h3>What this means for you</h3><p class="verdict serif">${esc(s.verdict)}</p>`; // older server
+    const names = (list) => list.map((t) => esc(topicName(t))).join(", ");
+    return `<h3>Is this property worth booking?</h3>
+      <div class="adv" style="color:${ADVICE[rec.level] || ADVICE.unsure}">${esc(rec.label)}</div>
+      ${rec.pros.length ? `<div class="pc"><b style="color:#2f5d43">Guests like:</b> ${names(rec.pros)}</div>` : ""}
+      ${rec.cons.length ? `<div class="pc"><b style="color:#a3402c">Things to consider:</b> ${names(rec.cons)}</div>` : ""}
+      ${s.verdict_source === "llm" ? `<p class="verdict serif" style="margin-top:8px">${esc(s.verdict)}</p>` : ""}
+      <div class="small">Based only on the reviews we analysed. Compare price and location yourself.</div>`;
+  }
+
+  // Counts for the hotel as a whole. We never say which reviews these are: the detector can be
+  // wrong about a single review, and accusing a real guest would be unfair.
+  function authenticityHtml(s) {
+    const st = s.stats || {};
+    const reasons = s.authenticity_reasons || [];
+    const row = (label, n, color) => `<div class="count"><span style="color:${color};font-weight:600">${label}</span><span>${n}</span></div>`;
+    return `<h3>How we checked the reviews</h3>
+      <details data-id="auth" ${state.expanded.has("auth") ? "open" : ""}>
+        <summary><span class="row"><b>Authenticity breakdown</b></span></summary>
+        ${row("Likely genuine", st.genuine, "#2f5d43")}<div class="why">Natural wording and specific details.</div>
+        ${row("Needs verification", st.uncertain, "#8a5a18")}<div class="why">Mixed signals, so we can't tell.</div>
+        ${row("Potentially manipulated", st.fake, "#a3402c")}<div class="why">Strong signs of a fake or prompted review.</div>
+        ${reasons.length ? `<div class="count"><b>Why reviews didn't pass</b></div>
+          ${reasons.map((r) => `<div class="why">${r.count} × ${esc(r.reason)}</div>`).join("")}` : ""}
+        <div class="why">These are estimates. A review can match more than one reason, and a short or positive review isn't flagged just for that.</div>
+      </details>`;
+  }
+
   function render() {
     if (!state.activated) return;
+    const scrollTop = root.querySelector(".panel")?.scrollTop || 0; // re-rendering must not jump
+    const focusId = root.activeElement?.id;
+    draw();
+    const panel = root.querySelector(".panel");
+    if (panel) panel.scrollTop = scrollTop;
+    if (focusId) root.getElementById(focusId)?.focus({ preventScroll: true });
+  }
+
+  function draw() {
     if (!host.isConnected) document.documentElement.append(host);
     const s = state.shown?.summary;
     const rep = s?.reputation || { level: "unknown", label: "" };
@@ -298,7 +404,7 @@
       root.innerHTML = `<style>${CSS}</style>
         <button class="launcher" id="open" title="See how much you can trust this hotel's reviews">
           ${busy ? `<span class="spin small"></span>` : `<span class="ico" style="background:${lv.bg};color:${lv.color}">${s ? lv.icon : "?"}</span>`}
-          ${busy ? "Reading reviews…" : s ? `Reputation: ${esc(rep.label)}` : "Check these reviews"}
+          ${busy ? "Reading reviews…" : s ? `Reviews: ${esc(rep.label)}` : "Check these reviews"}
           ${rt != null && !busy ? `<span class="muted">· ${rt}★ from ${s.stats?.analyzed || 0} checked</span>` : ""}
         </button>`;
       root.getElementById("open").onclick = openPanel;
@@ -319,45 +425,32 @@
             ${progress}</div>`;
     } else {
       const r = s.ratings || {};
-      let ratingRow = "";
-      if (r.genuine_only_avg != null && r.all_reviews_avg != null) {
-        const diff = Math.abs(r.all_reviews_avg - r.genuine_only_avg) >= 0.15;
-        ratingRow = `<div class="rating"><span>Rating from the genuine-looking reviews<br><small>${nChecked} reviews checked</small></span>
-          <span>${diff ? `<s>${r.all_reviews_avg}</s> &nbsp;` : ""}<b>${r.genuine_only_avg}★</b></span></div>`;
-      }
-      if (site.rating != null) {
-        ratingRow += `<div class="rating site"><span>Rating shown on this site${site.count ? `<br><small>${site.count.toLocaleString()} ratings</small>` : ""}</span>
-          <span><b>${site.rating.toFixed(1)}★</b></span></div>`;
-      }
+      const st = s.stats || {};
+      const star = (v) => v != null ? `${Number(v).toFixed(1)}★` : "–";
       const early = nChecked > 0 && nChecked < 20
         ? `<div class="early">Only ${nChecked} reviews to go on, so take this as a rough guide.</div>`
         : rep.confident === false && rep.near && rep.level !== "unknown"
           ? `<div class="early">Close call: this hotel is near the line with “${esc(rep.near)}”.</div>` : "";
-      const list = (items, color) => items.length
-        ? `<ul>${items.map((h) => `<li><div class="a"><span class="dot" style="background:${color}"></span>${esc(h.aspect)}</div><div class="q">“${esc(h.quote)}”</div></li>`).join("")}</ul>`
-        : `<div class="msg">Nothing stands out yet.</div>`;
-      const hl = s.highlights || { loves: [], complaints: [] };
-      const st = s.stats || {};
-      // Hotel-level only: never points at which reviews these are.
-      const promoRow = st.promotional && st.analyzed
-        ? `<div class="msg">${st.promotional} of ${st.analyzed} reviews read like the hotel asked for them
-            (very effusive, praising staff by name, no complaints). They count for less in the rating.</div>` : "";
-
+      const passed = st.analyzed ? Math.round(100 * st.genuine / st.analyzed) : 0;
       content = `
         <div class="rep" style="background:${lv.bg}">
           <span class="ico" style="background:${lv.color}">${lv.icon}</span>
-          <div><div class="t">How much you can trust these reviews</div>
+          <div><div class="t">Review trust analysis</div>
             <div class="l" style="color:${lv.color}">${esc(rep.label)}</div>
-            <div class="m">${esc(rep.message)}</div>${early}</div>
+            ${rep.level === "unknown" ? `<div class="m">${esc(rep.message)}</div>`
+              : `<div class="pct"><b>${passed}%</b> of the analysed reviews passed our authenticity checks</div>`}${early}</div>
         </div>
-        ${promoRow}
-        ${ratingRow}
-        <h3>What guests experience</h3>
-        <p class="verdict serif">${esc(s.verdict)}</p>
+        <div class="tiles">
+          <div class="tile"><b>${star(site.rating)}</b>Website rating</div>
+          <div class="tile" title="Average of the reviews that passed our checks"><b>${star(r.genuine_only_avg)}</b>Analysed rating</div>
+          <div class="tile"><b>${st.analyzed || 0}</b>Reviews analysed</div>
+          <div class="tile"><b>${st.fake || 0}</b>Flagged as suspicious${st.uncertain ? `, ${st.uncertain} unclear` : ""}</div>
+        </div>
+        ${adviceHtml(s)}
         ${state.llmAvailable && s.verdict_source !== "llm"
           ? `<button class="link" id="llm" style="margin-top:6px" ${state.llmLoading || state.reading ? "disabled" : ""}>${state.llmLoading ? "Writing…" : "Get a written summary"}</button>` : ""}
-        <h3>Guests like</h3>${list(hl.loves, "#2f5d43")}
-        <h3>Guests complain about</h3>${list(hl.complaints, "#a3402c")}
+        ${topicsHtml(s)}
+        ${authenticityHtml(s)}
         ${state.pageNote ? `<div class="msg">${esc(state.pageNote)}</div>` : ""}
         ${state.status === "error" ? `<div class="msg err">${esc(state.error)}</div>` : ""}`;
     }
@@ -388,6 +481,15 @@
 
     root.getElementById("close").onclick = () => { state.open = false; render(); };
     root.getElementById("refresh").onclick = () => { state.status = "loading"; render(); scan().then(() => { settle(true); render(); }); };
+    for (const chip of root.querySelectorAll(".chip")) chip.onclick = () => {
+      const t = chip.dataset.topic;
+      if (!state.priorities.delete(t)) state.priorities.add(t);
+      try { chrome.storage.local.set({ priorities: [...state.priorities] }); } catch {}
+      render();
+    };
+    for (const d of root.querySelectorAll("details")) d.ontoggle = () => {
+      if (d.open) state.expanded.add(d.dataset.id); else state.expanded.delete(d.dataset.id);
+    };
     const llm = root.getElementById("llm");
     if (llm) llm.onclick = async () => {
       state.llmLoading = true; render();
@@ -416,6 +518,7 @@
     state.status = "idle";
     state.autoReadDone = false;
     state.pageNote = "";
+    state.expanded.clear();
   }
 
   // ============================== LIFECYCLE ==============================
@@ -437,6 +540,10 @@
     state.activated = true;
     const cfg = await send({ type: "settings" });
     if (cfg.ok) state.autoExpand = cfg.settings.autoExpand;
+    try {
+      const { priorities } = await chrome.storage.local.get("priorities");
+      state.priorities = new Set((priorities || []).filter((t) => PRIORITIES.some(([topic]) => topic === t)));
+    } catch {}
     send({ type: "health" }).then((h) => { if (h.ok) { state.llmAvailable = !!h.health.llm_summary; render(); } });
     render();
     observer.observe(document.body, { childList: true, subtree: true });

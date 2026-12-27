@@ -27,9 +27,11 @@ ASPECTS = {
     "Value for Money": r"value|price|priced|money|worth|expensive|cheap|overpriced|afford|budget|cost|charge|refund",
     "Noise": r"noise|noisy|quiet|loud|peaceful|disturb|traffic sound",
     "Wi-Fi": r"wi-?fi|internet|network",
-    "Amenities": r"pool|gym|spa|parking|lift|elevator|amenit|facilit|geyser|hot water|power backup|tv\b",
+    "Amenities": r"pool|gym\b|spa\b|parking|lift\b|elevator|amenit|facilit|geyser|hot water|power backup|tv\b",
     "Check-in": r"check-?in|check-?out|early check|late check|booking|reservation|wait(?:ed|ing)? for",
+    "Safety": r"safe\b|safely|safety|unsafe|secur(?:e|ity)|cctv|theft|stolen",
 }
+MIN_OPINIONS = 3  # guests with an opinion before a topic is called positive, mixed or a concern
 ASPECT_RE = {k: re.compile(r"\b(?:" + v + r")", re.I) for k, v in ASPECTS.items()}
 
 POS_WORDS = set("""
@@ -80,10 +82,17 @@ def _clean_snippet(s: str, max_len: int = 160) -> str:
 
 
 def aspect_breakdown(texts_with_weight):
-    """texts_with_weight: list of (text, weight). Returns per-aspect stats."""
-    stats = defaultdict(lambda: {"pos": 0.0, "neg": 0.0, "mentions": 0, "pros": [], "cons": []})
-    for text, w in texts_with_weight:
-        seen = set()
+    """texts_with_weight: list of (text, weight) or (text, weight, star rating).
+
+    Returns per-aspect stats. positive_guests / negative_guests count reviews, not sentences,
+    and "sentiment" is "limited" below MIN_OPINIONS, so one unhappy guest is not a pattern.
+    """
+    stats = defaultdict(lambda: {"pos": 0.0, "neg": 0.0, "mentions": 0, "pros": [], "cons": [],
+                                 "pos_guests": 0, "neg_guests": 0, "guests": 0})
+    ratings = {}  # snippet -> star rating of the review it came from
+    for text, w, *rest in texts_with_weight:
+        rating = rest[0] if rest else None
+        seen, liked, disliked = set(), set(), set()
         clauses = [c for sent in SENT_SPLIT.split(text) for c in CLAUSE_SPLIT.split(sent)]
         for sent in clauses:
             sent = sent.strip(" ,.")
@@ -104,12 +113,20 @@ def aspect_breakdown(texts_with_weight):
                 if aspect not in seen:
                     st["mentions"] += 1
                     seen.add(aspect)
+                if sc:
+                    ratings.setdefault(_clean_snippet(sent), rating)
                 if sc > 0:
+                    liked.add(aspect)
                     st["pos"] += w
                     st["pros"].append((focus * w, _clean_snippet(sent)))
                 elif sc < 0:
+                    disliked.add(aspect)
                     st["neg"] += w
                     st["cons"].append((focus * w, _clean_snippet(sent)))
+        for aspect in liked | disliked:
+            stats[aspect]["guests"] += 1
+            stats[aspect]["pos_guests"] += aspect in liked
+            stats[aspect]["neg_guests"] += aspect in disliked
 
     out = []
     for aspect, st in stats.items():
@@ -117,15 +134,23 @@ def aspect_breakdown(texts_with_weight):
         if st["mentions"] == 0 or total == 0:
             continue
         score = st["pos"] / total  # share of positive opinion
-        pros = [s for _, s in sorted(st["pros"], key=lambda x: -x[0])]
-        cons = [s for _, s in sorted(st["cons"], key=lambda x: -x[0])]
+        pros = _dedupe([s for _, s in sorted(st["pros"], key=lambda x: -x[0])])[:3]
+        cons = _dedupe([s for _, s in sorted(st["cons"], key=lambda x: -x[0])])[:3]
+        sentiment = "positive" if score >= 0.65 else "negative" if score <= 0.4 else "mixed"
+        if st["guests"] < MIN_OPINIONS:
+            sentiment = "limited"
         out.append({
             "aspect": aspect,
             "mentions": st["mentions"],
             "positive_share": round(score, 3),
-            "sentiment": "positive" if score >= 0.65 else "negative" if score <= 0.4 else "mixed",
-            "top_pro": _dedupe(pros)[:3],
-            "top_con": _dedupe(cons)[:3],
+            "sentiment": sentiment,
+            "guests": st["guests"],
+            "positive_guests": st["pos_guests"],
+            "negative_guests": st["neg_guests"],
+            "top_pro": pros,
+            "top_con": cons,
+            "quotes": [{"text": q, "tone": tone, "rating": ratings.get(q)}
+                       for tone, qs in (("negative", cons), ("positive", pros)) for q in qs],
         })
     out.sort(key=lambda a: -a["mentions"])
     return out
@@ -148,9 +173,9 @@ def _avg(vals):
 
 def build_extractive_verdict(aspects, stats):
     """Plain-language verdict about what real guests experience (no fake counts)."""
-    strengths = [a["aspect"] for a in aspects if a["sentiment"] == "positive" and a["mentions"] >= 2][:3]
-    weaknesses = [a["aspect"] for a in aspects if a["sentiment"] == "negative" and a["mentions"] >= 2][:3]
-    mixed = [a["aspect"] for a in aspects if a["sentiment"] == "mixed" and a["mentions"] >= 2][:2]
+    strengths = [a["aspect"] for a in aspects if a["sentiment"] == "positive"][:3]
+    weaknesses = [a["aspect"] for a in aspects if a["sentiment"] == "negative"][:3]
+    mixed = [a["aspect"] for a in aspects if a["sentiment"] == "mixed"][:2]
 
     parts = []
     if strengths:
@@ -177,13 +202,13 @@ def reputation(stats, cutoffs=(75, 55)):
         return {"level": "unknown", "label": "Not enough reviews",
                 "message": "Open the full review list and scroll so more reviews can be checked."}
     if t >= hi:
-        return {"level": "high", "label": "Reliable",
-                "message": "The reviews look authentic. You can trust the rating."}
+        return {"level": "high", "label": "Mostly trustworthy",
+                "message": "Most of the reviews we checked look authentic."}
     if t >= lo:
-        return {"level": "medium", "label": "Somewhat reliable",
-                "message": "Some reviews look unreliable, so the rating may be a little inflated."}
-    return {"level": "low", "label": "Questionable",
-            "message": "Many reviews look unreliable. Rely on the real-guest rating and complaints below."}
+        return {"level": "medium", "label": "Partly trustworthy",
+                "message": "Some reviews were unclear or suspicious, so treat the rating as approximate."}
+    return {"level": "low", "label": "Hard to trust",
+            "message": "Many reviews were unclear or suspicious. Look at the complaints more than the rating."}
 
 
 MIN_CONFIDENT_N = 25   # about 3 review pages
@@ -207,10 +232,57 @@ def verdict_confidence(stats, cutoffs=(75, 55)):
     hi, lo = cutoffs
     edge = hi if abs(t - hi) <= abs(t - lo) else lo
     if edge == hi:
-        near = "Somewhat reliable" if t >= hi else "Reliable"
+        near = "Partly trustworthy" if t >= hi else "Mostly trustworthy"
     else:
-        near = "Questionable" if t >= lo else "Somewhat reliable"
+        near = "Hard to trust" if t >= lo else "Partly trustworthy"
     return {"confident": n >= MIN_CONFIDENT_N and abs(100 * mean - edge) > margin, "near": near}
+
+
+SIGNAL_CUTOFF = 0.6  # one expert model alone leans clearly towards "fake"
+
+
+def authenticity_reasons(flagged):
+    """Why reviews were flagged or left unclear, counted across the hotel. Never per review."""
+    counts = {"promo": 0, "ai": 0, "known": 0, "weak": 0}
+    for r in flagged:
+        sig = r.get("signals_breakdown") or {}
+        hits = [k for k, hit in (
+            ("promo", r.get("promotional")),
+            ("ai", (sig.get("llm_style") or 0) >= SIGNAL_CUTOFF),
+            ("known", (sig.get("traditional_bot") or 0) >= SIGNAL_CUTOFF),
+        ) if hit]
+        for k in hits or ["weak"]:
+            counts[k] += 1
+    text = {
+        "promo": "Unusually promotional: very effusive, often praising staff by name, no real complaint",
+        "ai": "Polished, generic writing similar to AI-written reviews",
+        "known": "Wording similar to known fake hotel reviews",
+        "weak": "Several weaker signals together, none decisive",
+    }
+    return [{"reason": text[k], "count": c} for k, c in sorted(counts.items(), key=lambda x: -x[1]) if c]
+
+
+def recommendation(rep_level, stats, ratings, aspects):
+    """Rule-based booking guidance from trusted reviews: their rating plus topic patterns.
+
+    The cut-offs are judgement calls, not calibrated: 4.0 is roughly "very good" on booking
+    sites. Hotels whose reviews are hard to trust never get a positive recommendation.
+    """
+    pros = sorted((a for a in aspects if a["sentiment"] == "positive"), key=lambda a: -a["positive_guests"])
+    cons = sorted((a for a in aspects if a["sentiment"] in ("negative", "mixed")),
+                  key=lambda a: (a["sentiment"] != "negative", -a["negative_guests"]))
+    concerns = [a for a in cons if a["sentiment"] == "negative"]
+    rating = ratings["genuine_only_avg"]
+    if rep_level == "unknown" or stats["genuine"] < 10 or rating is None:
+        level, label = "unsure", "Not enough evidence to say"
+    elif rep_level == "low" or rating < 3.3 or len(concerns) >= 3:
+        level, label = "caution", "Look closely before booking"
+    elif rating >= 4.0 and not concerns:
+        level, label = "yes", "Worth considering"
+    else:
+        level, label = "mixed", "Worth considering, with some concerns"
+    return {"level": level, "label": label,
+            "pros": [a["aspect"] for a in pros[:3]], "cons": [a["aspect"] for a in cons[:3]]}
 
 
 def highlights(aspects, k=3):
@@ -290,17 +362,18 @@ def summarize_hotel(results, hotel_name: str = "", use_llm: bool = True, cutoffs
         pred = r.get("prediction")
         if pred not in ("real", "uncertain", "fake"):
             continue
-        if promo_score(r.get("text", ""), r.get("rating"), hotel_name)["promotional"]:
+        promo = promo_score(r.get("text", ""), r.get("rating"), hotel_name)["promotional"]
+        if promo:
             n_promo += 1
             pred = step_down[pred]
-        scored.append({**r, "prediction": pred})
+        scored.append({**r, "prediction": pred, "promotional": promo})
     n = len(scored)
     n_real = sum(r["prediction"] == "real" for r in scored)
     n_fake = sum(r["prediction"] == "fake" for r in scored)
     n_unc = n - n_real - n_fake
 
     weights = {"real": 1.0, "uncertain": 0.4, "fake": 0.0}
-    weighted = [(r["text"], weights[r["prediction"]]) for r in scored if weights[r["prediction"]] > 0]
+    weighted = [(r["text"], weights[r["prediction"]], r.get("rating")) for r in scored if weights[r["prediction"]] > 0]
     aspects = aspect_breakdown(weighted)
 
     stats = {
@@ -324,9 +397,12 @@ def summarize_hotel(results, hotel_name: str = "", use_llm: bool = True, cutoffs
     genuine_texts = [r["text"] for r in scored if r["prediction"] == "real"]
     ai_text = llm_summary(hotel_name, genuine_texts, aspects) if use_llm else None
 
+    rep = {**reputation(stats, cutoffs), **verdict_confidence(stats, cutoffs)}
     return {
         "hotel_name": hotel_name,
-        "reputation": {**reputation(stats, cutoffs), **verdict_confidence(stats, cutoffs)},
+        "reputation": rep,
+        "recommendation": recommendation(rep["level"], stats, ratings, aspects),
+        "authenticity_reasons": authenticity_reasons([r for r in scored if r["prediction"] != "real"]),
         "highlights": highlights(aspects),
         "stats": stats,
         "ratings": ratings,

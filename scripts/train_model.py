@@ -132,9 +132,9 @@ SANITY = [
 EXP1_BLEND = (0.15, 0.85)
 EXP2_BLEND = (0.45, 0.55)
 TARGET_FALSE_FLAG_RATE = 0.05  # at most ~5% of real reviews may be counted as "fake"
-# Reputation levels (trust score out of 100): Reliable >= 82, Questionable < 65. Calibrated by
+# Reputation levels (trust score out of 100): Mostly trustworthy >= 82, Hard to trust < 65. Calibrated by
 # simulating hotels of 30 reviews with known fake shares on held-out data: honest hotels are
-# "Reliable" ~99% of the time; 30% fakes -> "Reliable" ~3%; 70% fakes -> "Questionable" ~99%.
+# "Mostly trustworthy" ~99% of the time; 30% fakes -> "Mostly trustworthy" ~3%; 70% fakes -> "Hard to trust" ~99%.
 REPUTATION_CUTOFFS = (82, 65)
 
 

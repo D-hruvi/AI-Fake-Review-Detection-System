@@ -4,10 +4,12 @@ Shows travellers **how much they can trust a hotel's reviews** on MakeMyTrip, an
 
 Individual reviews are never labelled on the page. The detector scores each review in the background, and the traveller sees only the aggregate result:
 
-- **Reputation**: *Reliable*, *Somewhat reliable*, *Questionable*, or *Not enough reviews*, with one sentence on what it means.
-- **Rating from real guests**: the star rating recomputed from reviews that look authentic. The listed average is shown struck through when the two differ.
-- **What guests experience**: a short plain-English summary.
-- **Guests like / Guests complain about**: the top 3 of each, every one backed by a real guest quote.
+- **Review trust**: *Mostly trustworthy*, *Partly trustworthy*, *Hard to trust*, or *Not enough reviews*, with the share of analysed reviews that passed the checks. That share describes the sample; it is not a confidence score.
+- **Ratings**: the website's rating next to the average of the reviews that passed.
+- **Is this property worth booking?**: a rule-based answer from those reviews' rating and topic patterns, with reasons for and against. Hotels whose reviews are hard to trust never get a positive answer.
+- **What matters most to you?**: topics the traveller picks (cleanliness, safety, ...) move to the top with their main complaint shown. The choice is saved in the browser and never sent anywhere.
+- **What guests say**: each topic is marked Positive, Mixed, Concern or Few mentions (under 3 guests with an opinion), with guest counts, the site's own category score, and quotes with their star rating. We don't show an "analysed" score per category because reviews carry only one overall rating.
+- **Authenticity breakdown**: hotel-level counts of likely genuine / needs verification / potentially manipulated, and the reasons.
 
 ### Why it doesn't flag individual reviews
 - A wrong "fake" label on a real guest's review is unfair to that guest and a liability for the product. An aggregate can absorb individual misclassifications.
@@ -18,7 +20,7 @@ Individual reviews are never labelled on the page. The detector scores each revi
 1. Run the backend locally (`python app.py` → `http://localhost:5001`) or deploy it to Render.
 2. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and select this folder.
 3. In Settings, enter the server URL (e.g. `https://<app>.onrender.com`) and click **Save**.
-4. Open a MakeMyTrip hotel page and scroll to the reviews. A **Reputation** button appears at the bottom right.
+4. Open a MakeMyTrip hotel page and scroll to the reviews. A **Reviews** button appears at the bottom right.
 
 ## How reviews are found
 1. **Your saved location**: if detection fails, click the toolbar icon, choose **Reviews not detected? Point to one**, then click one review card. It's remembered per site.
