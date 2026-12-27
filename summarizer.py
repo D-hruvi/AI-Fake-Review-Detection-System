@@ -10,6 +10,7 @@ Two layers:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import urllib.request
@@ -185,6 +186,33 @@ def reputation(stats, cutoffs=(75, 55)):
             "message": "Many reviews look unreliable. Rely on the real-guest rating and complaints below."}
 
 
+MIN_CONFIDENT_N = 25   # about 3 review pages
+CONFIDENCE_Z = 1.64    # see scripts/sim_stopping.py
+
+
+def verdict_confidence(stats, cutoffs=(75, 55)):
+    """Is the trust score clearly on one side of the nearest cut-off, given the sample size?
+
+    The extension keeps reading pages until "confident" is true or it reaches its page limit.
+    "near" names the neighbouring level, for a close call.
+    """
+    n, t = stats["analyzed"], stats["trust_score"]
+    if not n:
+        return {"confident": False, "near": None}
+    mean = (stats["genuine"] + 0.5 * stats["uncertain"]) / n
+    mean_sq = (stats["genuine"] + 0.25 * stats["uncertain"]) / n
+    sd = math.sqrt(max(mean_sq - mean * mean, 0.0) * n / max(n - 1, 1))
+    # Floor: a perfect small sample is not proof of a perfect hotel.
+    margin = CONFIDENCE_Z * max(100 * sd / math.sqrt(n), 50 / n)
+    hi, lo = cutoffs
+    edge = hi if abs(t - hi) <= abs(t - lo) else lo
+    if edge == hi:
+        near = "Somewhat reliable" if t >= hi else "Reliable"
+    else:
+        near = "Questionable" if t >= lo else "Somewhat reliable"
+    return {"confident": n >= MIN_CONFIDENT_N and abs(100 * mean - edge) > margin, "near": near}
+
+
 def highlights(aspects, k=3):
     """Top things guests love / complain about, ranked by how many guests agree, one quote each."""
     used = set()
@@ -298,7 +326,7 @@ def summarize_hotel(results, hotel_name: str = "", use_llm: bool = True, cutoffs
 
     return {
         "hotel_name": hotel_name,
-        "reputation": reputation(stats, cutoffs),
+        "reputation": {**reputation(stats, cutoffs), **verdict_confidence(stats, cutoffs)},
         "highlights": highlights(aspects),
         "stats": stats,
         "ratings": ratings,

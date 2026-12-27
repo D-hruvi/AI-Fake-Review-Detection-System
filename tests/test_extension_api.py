@@ -96,5 +96,23 @@ class ExtensionApiTests(unittest.TestCase):
         self.assertLess(sentence_sentiment("The bed was not comfortable at all."), 0)
 
 
+class VerdictConfidenceTest(unittest.TestCase):
+    def rep(self, real, fake):
+        reviews = [{"text": GENUINE, "prediction": "real"}] * real + [{"text": GENUINE, "prediction": "fake"}] * fake
+        return summarize_hotel(reviews, use_llm=False, cutoffs=(82, 65))["reputation"]
+
+    def test_clear_hotels_are_confident(self):
+        self.assertTrue(self.rep(39, 1)["confident"])
+        self.assertTrue(self.rep(15, 25)["confident"])
+
+    def test_small_samples_never_are(self):
+        self.assertFalse(self.rep(10, 0)["confident"])
+
+    def test_close_call_names_the_neighbouring_level(self):
+        above, below = self.rep(42, 8), self.rep(40, 10)
+        self.assertEqual((above["label"], above["confident"], above["near"]), ("Reliable", False, "Somewhat reliable"))
+        self.assertEqual((below["label"], below["confident"], below["near"]), ("Somewhat reliable", False, "Reliable"))
+
+
 if __name__ == "__main__":
     unittest.main()

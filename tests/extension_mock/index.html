@@ -34,14 +34,19 @@
 <pre id="log"></pre>
 
 <script>
-  // ---------- fake review data: 8 pages x 10, two short ones per page ----------
+  // ---------- fake review data: N pages x 10, two short ones per page ----------
+  // ?pages=14   number of review pages
+  // ?fakes=0.2  override the detector: this share of reviews is "fake", the rest "real"
+  // ?old=1      act like a server that does not report verdict confidence
+  const Q = new URLSearchParams(location.search);
+  const N_PAGES = +(Q.get("pages") || 14);
   const TOPICS = ["room", "breakfast", "pool", "staff", "location", "bathroom", "wifi", "check-in", "view", "restaurant"];
   const MOODS = [
     ["was spotless and comfortable", 5], ["was average but fine for the price", 3], ["could be cleaner, we asked twice", 2],
     ["was lovely and the team was quick to help", 4], ["was noisy at night because of the road", 2], ["exceeded what we expected", 5],
   ];
   const PAGES = [];
-  for (let p = 0; p < 8; p++) {
+  for (let p = 0; p < N_PAGES; p++) {
     const page = [];
     for (let i = 0; i < 10; i++) {
       const n = p * 10 + i;
@@ -108,8 +113,19 @@
           switch (msg.type) {
             case "settings": return { ok: true, settings: { autoScan: false, autoExpand: true } };
             case "health": return { ok: true, health: { llm_summary: false } };
-            case "analyze": return { ok: true, results: (await post("/api/analyze_batch", { summarize: false, reviews: msg.reviews })).results };
-            case "summarize": return { ok: true, summary: await post("/api/summarize", msg.payload) };
+            case "analyze": {
+              const { results } = await post("/api/analyze_batch", { summarize: false, reviews: msg.reviews });
+              if (Q.has("fakes")) for (const r of results) if (r.prediction !== "too_short") {
+                const n = +(msg.reviews.find((m) => String(m.id) === r.id).text.match(/Review (\d+)/)[1]);
+                r.prediction = ((n * 37) % 100) / 100 < +Q.get("fakes") ? "fake" : "real";
+              }
+              return { ok: true, results };
+            }
+            case "summarize": {
+              const summary = await post("/api/summarize", msg.payload);
+              if (Q.has("old")) delete summary.reputation.confident;
+              return { ok: true, summary };
+            }
           }
         })().then(cb).catch((e) => cb({ ok: false, error: e.message }));
       },

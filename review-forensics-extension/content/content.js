@@ -18,7 +18,6 @@
     dirty: false,         // reviews were scored since the last summary
     run: 0,               // bumped on reset so work for a previous hotel is dropped
     pagesDone: 0,
-    pagesTotal: 0,
     status: "idle", // idle | loading | done | error
     error: "",
     autoExpand: true,
@@ -28,10 +27,13 @@
     activated: false,
     url: location.href,
     reading: false,       // auto-reading more review pages
-    autoReadDone: false,  // first 5 pages are read once, when the panel is first opened
+    autoReadDone: false,  // review pages are read once, when the panel is first opened
     pageNote: "",         // shown when the site stops loading more pages
   };
-  const PAGES_PER_ROUND = 5;
+  // Read until the server says the verdict is clear, within these limits. An older server that
+  // doesn't report confidence gets DEFAULT_PAGES. See scripts/sim_stopping.py.
+  const MAX_PAGES = 10;
+  const DEFAULT_PAGES = 5;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   const send = (msg) =>
@@ -113,9 +115,14 @@
 
   // Put the working result on screen, but only when no more pages are about to be read:
   // a verdict that changes on every page is confusing.
-  function settle() {
+  function settle(force = false) {
     if (state.reading || !state.summary || state.dirty) return;
-    if (!state.autoReadDone && S.currentPage() != null) return;
+    if (S.currentPage() != null) {
+      if (!state.autoReadDone) return;
+      // Once shown, the verdict stays put while the user browses other review pages. It updates
+      // on Refresh, or if the site cut our read short and we asked them to open more pages.
+      if (state.shown && !force && !state.pageNote) return;
+    }
     state.shown = { summary: state.summary, nRead: state.items.size };
   }
 
@@ -147,8 +154,8 @@
 
   // ============================== MORE PAGES ==============================
   // Only one page of reviews (10 on MakeMyTrip) is on screen at a time. When the user opens
-  // the panel we click "next" through a few pages, like a person would, so the verdict rests
-  // on ~50 reviews instead of 10. We never call the site's private APIs.
+  // the panel we click "next" through the pages, like a person would, until the verdict is
+  // clear: a few pages for most hotels, up to MAX_PAGES for close calls. We never call the site's private APIs.
   const cardTexts = async () => (await S.findReviewCards()).cards.map((c) => S.extractReview(c).text).join("|");
 
   // Wait until the site shows the requested page with new, fully rendered reviews: page number
@@ -167,17 +174,23 @@
     return false;
   }
 
-  async function readMorePages(pages = PAGES_PER_ROUND) {
+  async function readMorePages() {
     if (state.reading || S.currentPage() == null) return;
     const run = state.run;
     const stale = () => run !== state.run; // the user moved on to another hotel
     state.reading = true;
     state.pageNote = "";
     state.pagesDone = 0;
-    state.pagesTotal = pages;
     render();
     try {
-      for (let i = 0; i < pages; i++) {
+      for (let done = 1; ; done++) {                                // page 1 is already read
+        const rep = state.summary?.reputation;
+        const limit = rep && rep.confident === undefined ? DEFAULT_PAGES : MAX_PAGES;
+        state.pagesDone = done;
+        render();
+        if (rep?.confident || done >= limit) break;
+        if (done > 1) await sleep(2500);                            // gentle pace between pages
+        if (stale()) break;
         const cur = S.currentPage();
         const before = await cardTexts();
         if (stale() || cur == null || !S.goToPage(cur + 1)) break;  // last page reached
@@ -192,9 +205,8 @@
         while (scanning) await sleep(100);
         await scan();
         if (stale() || state.status === "error") break;
-        state.pagesDone = i + 1;
-        render();
-        if (i < pages - 1) await sleep(2500);                       // gentle pace between pages
+        if (state.dirty) await refreshSummary(false);               // is the verdict clear yet?
+        if (stale()) break;
       }
       while (scanning) await sleep(100);
       if (!stale() && state.dirty) await refreshSummary(false);
@@ -203,16 +215,11 @@
     } finally {
       if (!stale()) {
         state.reading = false;
-        settle();
+        settle(true);
         render();
       }
     }
   }
-
-  const hasNextPage = () => {
-    const cur = S.currentPage();
-    return cur != null && !state.reading && [...document.querySelectorAll("a")].some((a) => a.textContent.trim() === "⟩");
-  };
 
   // ============================== PANEL ==============================
   const LEVEL = {
@@ -270,7 +277,6 @@
     @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
     .bar { height: 5px; border-radius: 3px; background: #e2ddd0; overflow: hidden; margin-top: 10px; }
     .bar i { display: block; height: 100%; background: #8a6d3b; }
-    .upd { font-size: 12.5px; line-height: 1.45; color: #565348; margin-bottom: 14px; }
     .early { margin-top: 8px; font-size: 12px; color: #8a5a18; }
   `;
 
@@ -301,7 +307,7 @@
 
     const nChecked = s?.stats?.analyzed || 0;
     const site = S.getSiteRating();
-    const pct = state.reading ? Math.round(100 * (state.pagesDone + 1) / (state.pagesTotal + 1)) : 8;
+    const pct = state.reading ? Math.round(100 * state.pagesDone / MAX_PAGES) : 8;
     const progress = `<div class="bar"><i style="width:${pct}%"></i></div>`;
     let content;
     if (!s) {
@@ -324,7 +330,9 @@
           <span><b>${site.rating.toFixed(1)}★</b></span></div>`;
       }
       const early = nChecked > 0 && nChecked < 20
-        ? `<div class="early">Early read: only ${nChecked} reviews checked. Check more for a firmer answer.</div>` : "";
+        ? `<div class="early">Only ${nChecked} reviews to go on, so take this as a rough guide.</div>`
+        : rep.confident === false && rep.near && rep.level !== "unknown"
+          ? `<div class="early">Close call: this hotel is near the line with “${esc(rep.near)}”.</div>` : "";
       const list = (items, color) => items.length
         ? `<ul>${items.map((h) => `<li><div class="a"><span class="dot" style="background:${color}"></span>${esc(h.aspect)}</div><div class="q">“${esc(h.quote)}”</div></li>`).join("")}</ul>`
         : `<div class="msg">Nothing stands out yet.</div>`;
@@ -336,7 +344,6 @@
             (very effusive, praising staff by name, no complaints). They count for less in the rating.</div>` : "";
 
       content = `
-        ${state.reading ? `<div class="upd" role="status">Reading more reviews (${state.items.size} so far). The result below updates when we've finished.${progress}</div>` : ""}
         <div class="rep" style="background:${lv.bg}">
           <span class="ico" style="background:${lv.color}">${lv.icon}</span>
           <div><div class="t">How much you can trust these reviews</div>
@@ -360,8 +367,8 @@
     // "read" = every review collected; "checked" = long enough (8+ words) for the detector.
     const nRead = state.shown?.nRead || 0;
     const shortNote = nRead > n ? ` (${nRead - n} too short to judge)` : "";
-    const footText = busy && !s ? "The first check can take up to a minute."
-      : nRead ? `Read ${nRead}${total} reviews${shortNote}. More reviews give a firmer answer.` : "Only reviews shown on this page are checked.";
+    const footText = busy && !s ? "This can take about a minute."
+      : nRead ? `Read ${nRead}${total} reviews${shortNote}.` : "Only reviews shown on this page are checked.";
     root.innerHTML = `<style>${CSS}</style>
       <div class="panel">
         <div class="head">
@@ -373,7 +380,6 @@
           <div class="foot">
             <span>${footText}</span>
             <span class="btns">
-              ${s && hasNextPage() ? `<button class="link" id="more">Check ${PAGES_PER_ROUND * 10} more</button>` : ""}
               <button class="link" id="refresh" ${state.status === "loading" || state.reading ? "disabled" : ""}>Refresh</button>
             </span>
           </div>
@@ -381,13 +387,11 @@
       </div>`;
 
     root.getElementById("close").onclick = () => { state.open = false; render(); };
-    root.getElementById("refresh").onclick = () => { state.status = "loading"; render(); scan(); };
-    const more = root.getElementById("more");
-    if (more) more.onclick = () => readMorePages();
+    root.getElementById("refresh").onclick = () => { state.status = "loading"; render(); scan().then(() => { settle(true); render(); }); };
     const llm = root.getElementById("llm");
     if (llm) llm.onclick = async () => {
       state.llmLoading = true; render();
-      try { await refreshSummary(true); settle(); } catch (e) { state.error = friendlyError(e.message); }
+      try { await refreshSummary(true); settle(true); } catch (e) { state.error = friendlyError(e.message); }
       state.llmLoading = false; render();
     };
   }
