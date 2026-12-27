@@ -129,7 +129,7 @@
             }
             case "summarize": {
               const summary = await post("/api/summarize", msg.payload);
-              if (Q.has("old")) { delete summary.reputation.confident; delete summary.recommendation; delete summary.authenticity_reasons; summary.aspects.forEach((a) => { delete a.quotes; delete a.guests; }); }
+              if (Q.has("old")) { delete summary.reputation.confident; delete summary.recommendation; delete summary.authenticity_reasons; delete summary.ratings.genuine_counts; summary.aspects.forEach((a) => { delete a.quotes; delete a.guests; }); }
               return { ok: true, summary };
             }
           }

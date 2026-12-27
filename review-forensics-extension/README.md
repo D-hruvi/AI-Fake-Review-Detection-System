@@ -5,7 +5,7 @@ Shows travellers **how much they can trust a hotel's reviews** on MakeMyTrip, an
 Individual reviews are never labelled on the page. The detector scores each review in the background, and the traveller sees only the aggregate result:
 
 - **Review trust**: *Mostly trustworthy*, *Partly trustworthy*, *Hard to trust*, or *Not enough reviews*, with the share of analysed reviews that passed the checks. That share describes the sample; it is not a confidence score.
-- **Ratings**: the website's rating next to the average of the reviews that passed.
+- **Charts**: passed / unclear / suspicious split, the website's rating next to the average of the reviews that passed, the stars given in those reviews, and unhappy vs happy guests per topic (one shared scale). Plain HTML bars with every value written out; no chart library.
 - **Is this property worth booking?**: a rule-based answer from those reviews' rating and topic patterns, with reasons for and against. Hotels whose reviews are hard to trust never get a positive answer.
 - **What matters most to you?**: topics the traveller picks (cleanliness, safety, ...) move to the top with their main complaint shown. The choice is saved in the browser and never sent anywhere.
 - **What guests say**: each topic is marked Positive, Mixed, Concern or Few mentions (under 3 guests with an opinion), with guest counts, the site's own category score, and quotes with their star rating. We don't show an "analysed" score per category because reviews carry only one overall rating.

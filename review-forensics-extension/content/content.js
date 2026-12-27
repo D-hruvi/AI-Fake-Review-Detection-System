@@ -238,6 +238,9 @@
     positive: { label: "Positive", color: "#2f5d43", bg: "#dfe9de", order: 2 },
     limited:  { label: "Few mentions", color: "#565348", bg: "#ece9e1", order: 3 },
   };
+  // Chart fills. Checked for colour-blind separation on the panel background; the darker text
+  // colours above are too close to each other to sit side by side in a chart.
+  const FILL = { good: "#3f8a5f", unsure: "#d9a13a", bad: "#b8442e", main: "#8a6d3b", context: "#a9a495" };
   const ADVICE = { yes: "#2f5d43", mixed: "#8a5a18", caution: "#a3402c", unsure: "#565348" };
   const PRIORITIES = [
     ["Cleanliness", "Cleanliness"], ["Room & Comfort", "Room quality"], ["Safety", "Safety"], ["Staff & Service", "Staff"],
@@ -269,9 +272,20 @@
     h3 { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: #565348; margin: 18px 0 8px; font-weight: 600; }
     .verdict { font-size: 15px; line-height: 1.55; margin: 0; }
     .pct { font-size: 13px; line-height: 1.45; } .pct b { font-size: 24px; margin-right: 4px; }
-    .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
-    .tile { border: 1px solid #e2ddd0; border-radius: 8px; padding: 8px 10px; font-size: 12px; color: #565348; }
-    .tile b { display: block; font-size: 18px; color: #1b2027; }
+    .chart { margin-top: 14px; } h3 + .chart { margin-top: 0; }
+    .ct { font-size: 12.5px; font-weight: 600; margin-bottom: 6px; } .ct small { font-weight: 400; font-size: 11.5px; color: #6f6b60; }
+    .stack { display: flex; gap: 2px; height: 14px; } .stack i { display: block; min-width: 3px; }
+    .stack i:first-child { border-radius: 4px 0 0 4px; } .stack i:last-child { border-radius: 0 4px 4px 0; } .stack i:only-child { border-radius: 4px; }
+    .key { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: #565348; margin-top: 7px; }
+    .key i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; } .key b { color: #1b2027; }
+    .hb { display: grid; grid-template-columns: 62px 1fr 34px; align-items: center; gap: 8px; font-size: 12px; color: #565348; height: 20px; }
+    .hb.star { grid-template-columns: 24px 1fr 34px; height: 16px; } .hb b { color: #1b2027; text-align: right; }
+    .track { display: block; height: 10px; border-left: 1px solid #cfc9ba; }
+    .track i { display: block; height: 100%; border-radius: 0 4px 4px 0; } .hb.star .track { height: 9px; }
+    .dv { display: grid; grid-template-columns: 1fr 1fr; margin: 5px 0 1px 14px; font-size: 11.5px; color: #1b2027; }
+    .dv span { display: flex; align-items: center; gap: 5px; height: 12px; }
+    .dv span:first-child { justify-content: flex-end; border-right: 1px solid #8b877c; }
+    .dv i { display: block; height: 9px; } .dv span:first-child i { border-radius: 4px 0 0 4px; } .dv span:last-child i { border-radius: 0 4px 4px 0; }
     .adv { font-size: 17px; font-weight: 600; margin-bottom: 4px; }
     .pc { font-size: 13px; line-height: 1.5; margin: 2px 0; } .pc b { font-weight: 600; }
     .small { font-size: 11.5px; line-height: 1.45; color: #6f6b60; margin-top: 6px; }
@@ -313,22 +327,56 @@
   host.setAttribute(UI, "panel");
   const root = host.attachShadow({ mode: "open" });
 
+  // ---------- charts: plain HTML bars, every value also written as text ----------
+  function authenticityChart(st) {
+    const parts = [["Passed", st.genuine, FILL.good], ["Unclear", st.uncertain, FILL.unsure], ["Suspicious", st.fake, FILL.bad]];
+    const label = parts.map(([name, n]) => `${name} ${n}`).join(", ");
+    return `<div class="chart"><div class="ct">${st.analyzed} reviews analysed</div>
+      <div class="stack" role="img" aria-label="${label}">${parts.filter(([, n]) => n > 0).map(([name, n, c]) =>
+        `<i style="flex:${n} 1 0;background:${c}" title="${name}: ${n} of ${st.analyzed}"></i>`).join("")}</div>
+      <div class="key">${parts.map(([name, n, c]) => `<span><i style="background:${c}"></i>${name} <b>${n}</b></span>`).join("")}</div></div>`;
+  }
+
+  const bar = (name, share, value, color, cls, title) =>
+    `<div class="hb ${cls}" title="${title}"><span>${name}</span><span class="track">${share > 0 ? `<i style="width:${share}%;background:${color}"></i>` : ""}</span><b>${value}</b></div>`;
+
+  function ratingChart(siteRating, r) {
+    const rows = [["Website", siteRating, FILL.context, "Rating shown on this site"],
+                  ["Analysed", r.genuine_only_avg, FILL.main, "Average of the reviews that passed our checks"]].filter(([, v]) => v != null);
+    if (!rows.length) return "";
+    return `<div class="chart"><div class="ct">Average rating <small>out of 5</small></div>
+      ${rows.map(([name, v, c, tip]) => bar(name, 20 * v, Number(v).toFixed(1), c, "", `${tip}: ${v} out of 5`)).join("")}</div>`;
+  }
+
+  function starChart(counts) {
+    const total = counts ? Object.values(counts).reduce((a, b) => a + b, 0) : 0;
+    if (total < 5) return ""; // older server, or too few to show a spread
+    const max = Math.max(...Object.values(counts));
+    return `<div class="chart"><div class="ct">Stars given <small>in the ${total} rated reviews that passed</small></div>
+      ${[5, 4, 3, 2, 1].map((n) => bar(`${n}★`, 100 * counts[n] / max, counts[n], FILL.main, "star", `${counts[n]} of ${total} gave ${n} stars`)).join("")}</div>`;
+  }
+
+  // Unhappy guests to the left, happy guests to the right; all topics share one scale (max).
+  function opinionBar(a, max) {
+    const side = (n) => `width:${80 * n / max}%`;
+    const neg = a.negative_guests, pos = a.positive_guests;
+    return `<div class="dv" role="img" aria-label="${neg} negative, ${pos} positive" title="${neg} negative, ${pos} positive">
+      <span>${neg}<i style="${neg ? `${side(neg)};background:${FILL.bad}` : ""}"></i></span>
+      <span><i style="${pos ? `${side(pos)};background:${FILL.good}` : ""}"></i>${pos}</span></div>`;
+  }
+
   // One expandable topic: how many guests liked or disliked it, the site's own score, and quotes.
-  function topicRow(a, siteScore, isPriority) {
+  function topicRow(a, siteScore, isPriority, max) {
     const t = TONE[a.sentiment] || TONE.limited;
     const quotes = a.quotes || [];
-    const parts = [];
-    if (a.guests != null) {
-      parts.push(`${a.positive_guests} positive, ${a.negative_guests} negative`);
-    }
-    if (siteScore != null) parts.push(`site score ${siteScore.toFixed(1)}`);
     const worst = isPriority && quotes.find((q) => q.tone === "negative");
     const quote = (q) => `<div class="q" style="border-color:${TONE[q.tone].color}">“${esc(q.text)}”
       <small>${q.tone === "negative" ? "Complaint" : "Praise"}${q.rating ? ` from a ${q.rating}★ review` : ""}</small></div>`;
     const id = `t:${a.aspect}`;
     return `<details data-id="${esc(id)}" ${state.expanded.has(id) ? "open" : ""}>
       <summary><span class="row"><b>${esc(topicName(a.aspect))}</b><span class="tag" style="color:${t.color};background:${t.bg}">${t.label}</span></span>
-        ${parts.length ? `<div class="sub">${parts.join(" · ")}</div>` : ""}</summary>
+        ${a.guests != null ? opinionBar(a, max) : ""}
+        ${siteScore != null ? `<div class="sub">Website score ${siteScore.toFixed(1)}</div>` : ""}</summary>
       ${quotes.filter((q) => q !== worst).map(quote).join("")
         || (worst ? "" : `<div class="why">No clear quotes about this.</div>`)}
     </details>${worst ? quote(worst) : ""}`;
@@ -340,15 +388,18 @@
     const all = [...(s.aspects || [])].sort((a, b) => order(a) - order(b)); // concerns first
     const mine = all.filter((a) => state.priorities.has(a.aspect));
     const rest = all.filter((a) => !state.priorities.has(a.aspect));
+    const max = Math.max(1, ...all.flatMap((a) => [a.positive_guests || 0, a.negative_guests || 0]));
+    const key = all.some((a) => a.guests != null)
+      ? `<div class="key" style="margin:0 0 6px"><span><i style="background:${FILL.bad}"></i>Negative</span><span><i style="background:${FILL.good}"></i>Positive</span><span>Number of guests</span></div>` : "";
     const missing = [...state.priorities].filter((t) => !all.some((a) => a.aspect === t));
     return `
       <h3>What matters most to you?</h3>
       <div class="chips">${PRIORITIES.map(([topic, label]) =>
         `<button class="chip" id="p:${esc(topic)}" data-topic="${esc(topic)}" aria-pressed="${state.priorities.has(topic)}">${esc(label)}</button>`).join("")}</div>
-      ${state.priorities.size ? `<h3>Your priorities</h3>${mine.map((a) => topicRow(a, site[a.aspect], true)).join("")}
+      ${state.priorities.size ? `<h3>Your priorities</h3>${mine.length ? key : ""}${mine.map((a) => topicRow(a, site[a.aspect], true, max)).join("")}
         ${missing.length ? `<div class="msg">No opinions about ${esc(missing.map((t) => topicName(t).toLowerCase()).join(", "))} in the reviews we read.</div>` : ""}` : ""}
-      <h3>${state.priorities.size ? "Other topics" : "What guests say"}</h3>
-      ${rest.map((a) => topicRow(a, site[a.aspect], false)).join("") || `<div class="msg">Nothing else stands out.</div>`}`;
+      <h3>${state.priorities.size ? "Other topics" : "What guests say"}</h3>${mine.length || !rest.length ? "" : key}
+      ${rest.map((a) => topicRow(a, site[a.aspect], false, max)).join("") || `<div class="msg">Nothing else stands out.</div>`}`;
   }
 
   function adviceHtml(s) {
@@ -426,7 +477,6 @@
     } else {
       const r = s.ratings || {};
       const st = s.stats || {};
-      const star = (v) => v != null ? `${Number(v).toFixed(1)}★` : "–";
       const early = nChecked > 0 && nChecked < 20
         ? `<div class="early">Only ${nChecked} reviews to go on, so take this as a rough guide.</div>`
         : rep.confident === false && rep.near && rep.level !== "unknown"
@@ -440,15 +490,13 @@
             ${rep.level === "unknown" ? `<div class="m">${esc(rep.message)}</div>`
               : `<div class="pct"><b>${passed}%</b> of the analysed reviews passed our authenticity checks</div>`}${early}</div>
         </div>
-        <div class="tiles">
-          <div class="tile"><b>${star(site.rating)}</b>Website rating</div>
-          <div class="tile" title="Average of the reviews that passed our checks"><b>${star(r.genuine_only_avg)}</b>Analysed rating</div>
-          <div class="tile"><b>${st.analyzed || 0}</b>Reviews analysed</div>
-          <div class="tile"><b>${st.fake || 0}</b>Flagged as suspicious${st.uncertain ? `, ${st.uncertain} unclear` : ""}</div>
-        </div>
+        ${st.analyzed ? authenticityChart(st) : ""}
         ${adviceHtml(s)}
         ${state.llmAvailable && s.verdict_source !== "llm"
           ? `<button class="link" id="llm" style="margin-top:6px" ${state.llmLoading || state.reading ? "disabled" : ""}>${state.llmLoading ? "Writing…" : "Get a written summary"}</button>` : ""}
+        ${site.rating != null || r.genuine_only_avg != null ? "<h3>Ratings</h3>" : ""}
+        ${ratingChart(site.rating, r)}
+        ${starChart(r.genuine_counts)}
         ${topicsHtml(s)}
         ${authenticityHtml(s)}
         ${state.pageNote ? `<div class="msg">${esc(state.pageNote)}</div>` : ""}

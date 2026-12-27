@@ -171,6 +171,15 @@ def _avg(vals):
     return round(sum(vals) / len(vals), 2) if vals else None
 
 
+def star_counts(vals):
+    """How many reviews gave each star rating, 1 to 5 (4.5 counts as 5)."""
+    counts = {str(s): 0 for s in range(1, 6)}
+    for v in vals:
+        if v is not None:
+            counts[str(min(5, max(1, math.floor(v + 0.5))))] += 1
+    return counts
+
+
 def build_extractive_verdict(aspects, stats):
     """Plain-language verdict about what real guests experience (no fake counts)."""
     strengths = [a["aspect"] for a in aspects if a["sentiment"] == "positive"][:3]
@@ -392,6 +401,7 @@ def summarize_hotel(results, hotel_name: str = "", use_llm: bool = True, cutoffs
     ratings = {
         "all_reviews_avg": _avg(all_ratings),
         "genuine_only_avg": _avg(genuine_ratings),
+        "genuine_counts": star_counts(genuine_ratings),
     }
 
     genuine_texts = [r["text"] for r in scored if r["prediction"] == "real"]

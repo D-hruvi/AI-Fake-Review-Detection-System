@@ -147,6 +147,11 @@ class DecisionSupportTest(unittest.TestCase):
     def test_few_reviews_give_no_recommendation(self):
         self.assertEqual(self.summary([self.rev(self.GOOD, 5)] * 6)["recommendation"]["level"], "unsure")
 
+    def test_star_counts_only_include_passed_reviews(self):
+        s = self.summary([self.rev(self.GOOD, 5)] * 3 + [self.rev(self.GOOD, 4.5), self.rev(self.DIRTY, 2),
+                         self.rev(self.GOOD, None), self.rev(self.GOOD, 1, "fake")])
+        self.assertEqual(s["ratings"]["genuine_counts"], {"1": 0, "2": 1, "3": 0, "4": 0, "5": 4})
+
     def test_reasons_are_hotel_level_counts(self):
         s = self.summary([self.rev(self.GOOD, 5)] * 8 + [
             self.rev(self.GOOD, 5, "fake", signals_breakdown={"llm_style": 0.9, "traditional_bot": 0.2}),
