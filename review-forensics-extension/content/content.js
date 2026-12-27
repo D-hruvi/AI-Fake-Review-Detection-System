@@ -32,11 +32,15 @@
     allRead: false,       // we reached the last review page
     priorities: new Set(),   // topics the user cares about; kept in this browser only
     expanded: new Set(),     // ids of the sections the user has opened
+    saved: [],            // hotels saved to compare; kept in this browser only
+    comparing: false,     // showing the comparison instead of this hotel
+    note: "",             // short feedback next to the button just used
   };
   // Read until the server says the verdict is clear, within these limits. An older server that
   // doesn't report confidence gets DEFAULT_PAGES. See scripts/sim_stopping.py.
   const MAX_PAGES = 10;
   const DEFAULT_PAGES = 5;
+  const MAX_SAVED = 4;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   const send = (msg) =>
@@ -133,7 +137,43 @@
       if (state.shown && !force && !state.pageNote) return;
     }
     state.shown = { summary: state.summary, nRead: state.items.size };
+    if (state.saved.some((h) => h.key === hotelKey())) saveHotel(); // keep the saved copy current
   }
+
+  // ============================== SAVED HOTELS ==============================
+  const hotelKey = () => new URLSearchParams(location.search).get("hotelId") || location.pathname;
+
+  // Another tab may have changed the list, so always start from what is stored.
+  async function updateSaved(change) {
+    try {
+      const { savedHotels } = await chrome.storage.local.get("savedHotels");
+      state.saved = change(savedHotels || []);
+      await chrome.storage.local.set({ savedHotels: state.saved });
+    } catch { state.note = "Couldn't save. Refresh the page and try again."; }
+    render();
+  }
+
+  function saveHotel() {
+    const s = state.shown?.summary;
+    if (!s) return;
+    const st = s.stats || {}, rep = s.reputation || {}, key = hotelKey();
+    const entry = {
+      key, url: location.href, name: s.hotel_name || S.getHotelName(), savedAt: Date.now(),
+      level: rep.level, label: rep.label, analyzed: st.analyzed || 0, genuine: st.genuine || 0,
+      rating: s.ratings?.genuine_only_avg ?? null, siteRating: S.getSiteRating().rating,
+      advice: s.recommendation?.label || "", adviceLevel: s.recommendation?.level || "unsure",
+      topics: Object.fromEntries((s.aspects || []).map((a) =>
+        [a.aspect, { sentiment: a.sentiment, pos: a.positive_guests, neg: a.negative_guests }])),
+    };
+    return updateSaved((list) => {
+      const i = list.findIndex((h) => h.key === key);
+      if (i >= 0) return list.map((h, j) => (j === i ? entry : h));
+      if (list.length >= MAX_SAVED) { state.note = `You can compare ${MAX_SAVED} hotels. Remove one first.`; return list; }
+      return [...list, entry];
+    });
+  }
+
+  const removeHotel = (key) => updateSaved((list) => list.filter((h) => h.key !== key));
 
   // First time the panel is open with reviews on the page: read the first few pages.
   function startFirstRead() {
@@ -333,6 +373,16 @@
     @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
     .bar { height: 5px; border-radius: 3px; background: #e2ddd0; overflow: hidden; margin-top: 10px; }
     .bar i { display: block; height: 100%; background: #8a6d3b; }
+    .acts { display: flex; align-items: center; gap: 10px; margin-top: 12px; } .acts .small { margin: 0; }
+    .btn { border: 1px solid #1b2027; background: #1b2027; color: #fbfaf7; border-radius: 7px; padding: 8px 12px; font: 600 12.5px/1.2 inherit; cursor: pointer; white-space: nowrap; }
+    .btn[aria-pressed="true"] { background: #dfe9de; border-color: #2f5d43; color: #2f5d43; }
+    .ask { font-size: 13px; line-height: 1.45; padding: 0 0 9px; } .ask small { display: block; font-size: 11.5px; color: #6f6b60; }
+    .foot[hidden] { display: none; }
+    .cmp { overflow-x: auto; } .cmp table { border-collapse: collapse; width: 100%; font-size: 12.5px; line-height: 1.4; }
+    .cmp th, .cmp td { text-align: left; vertical-align: top; padding: 9px 10px 9px 0; border-bottom: 1px solid #ece9e1; min-width: 105px; }
+    .cmp th[scope="row"] { font-weight: 500; color: #565348; min-width: 90px; } .cmp th[scope="col"] { font-weight: 600; font-size: 13px; }
+    .cmp small { display: block; font-size: 11.5px; font-weight: 400; color: #6f6b60; margin-top: 3px; } .cmp a { color: #1b2027; }
+    .cmp .tag { white-space: normal; display: inline-block; }
     .early { margin-top: 8px; font-size: 12px; color: #8a5a18; }
   `;
 
@@ -427,6 +477,93 @@
       <div class="small">Based only on the reviews we analysed. Compare price and location yourself.</div>`;
   }
 
+  // Complaints turned into something to do: a question to settle before paying. The first pattern
+  // found in the guests' complaints picks the question; the last entry is the general one.
+  const QUESTIONS = {
+    "Check-in": [[/check-?\s?out/i, "What time is check-out, and is late check-out possible?"],
+                 [/wait|delay|queue|ready/i, "Will my room be ready at check-in time?"],
+                 [null, "What are the check-in and check-out times, and what documents do I need?"]],
+    "Cleanliness": [[/sheet|linen|towel|pillow/i, "Will the bed linen and towels be freshly changed before I arrive?"],
+                    [/bath|toilet|washroom/i, "Can I see a recent photo of the bathroom?"],
+                    [null, "How often are rooms cleaned, and can I change rooms if mine isn't clean?"]],
+    "Room & Comfort": [[/\bac\b|air.?con|cooling/i, "Is the air conditioning in my room working and recently serviced?"],
+                       [/small|cramped|tiny/i, "What is the size of the room I'm booking?"],
+                       [null, "Can I see recent photos of the exact room type I'm booking?"]],
+    "Safety": [[null, "Is there 24-hour security, CCTV in common areas and a working lock on the room door?"]],
+    "Staff & Service": [[null, "Is the front desk open 24 hours, and who do I contact if there's a problem?"]],
+    "Location": [[null, "How far is it from the places I'm visiting, and is it easy to get a cab?"]],
+    "Food": [[/breakfast/i, "What is served at breakfast, and until what time?"],
+             [null, "What food is available, at what times, and does it suit my diet?"]],
+    "Value for Money": [[null, "Are there any charges beyond the price shown, such as taxes, parking or a deposit?"]],
+    "Noise": [[null, "Can I have a quiet room, away from the road, lift and event areas?"]],
+    "Wi-Fi": [[null, "Is Wi-Fi free, and does it work well inside the rooms?"]],
+    "Amenities": [[/pool/i, "Will the pool be open during my stay, and at what times?"],
+                  [/hot water|geyser/i, "Is hot water available all day?"],
+                  [null, "Which facilities will be open during my stay, and do any cost extra?"]],
+  };
+
+  function questionsFor(s) {
+    const mine = (t) => state.priorities.has(t);
+    const list = (s.aspects || [])
+      .filter((a) => QUESTIONS[a.aspect] && (["negative", "mixed"].includes(a.sentiment) || (mine(a.aspect) && a.negative_guests > 0)))
+      .sort((a, b) => mine(b.aspect) - mine(a.aspect) || (b.negative_guests || 0) - (a.negative_guests || 0))
+      .map((a) => {
+        const complaints = (a.quotes || []).filter((q) => q.tone === "negative").map((q) => q.text).join(" ");
+        const n = a.negative_guests;
+        return { mine: mine(a.aspect), q: QUESTIONS[a.aspect].find(([re]) => !re || re.test(complaints))[1],
+                 why: `${n ? `${n} guest${n === 1 ? "" : "s"}` : "Some guests"} had complaints about ${topicName(a.aspect).toLowerCase()}` };
+      });
+    for (const t of state.priorities) {
+      if (!(s.aspects || []).some((a) => a.aspect === t)) {
+        list.push({ mine: true, q: QUESTIONS[t].at(-1)[1], why: `You care about ${topicName(t).toLowerCase()}, but the reviews we read don't cover it` });
+      }
+    }
+    return list.sort((a, b) => b.mine - a.mine).slice(0, 3); // priorities first
+  }
+
+  function questionsHtml(s) {
+    const list = questionsFor(s);
+    if (!list.length) return "";
+    return `<h3>Ask the hotel before booking</h3>
+      ${list.map((x) => `<div class="ask">${esc(x.q)}<small>${esc(x.why)}</small></div>`).join("")}
+      <button class="link" id="copy">Copy questions</button>`;
+  }
+
+  // Saved hotels side by side. No overall winner: that depends on price and what the user wants.
+  function compareHtml() {
+    const hotels = state.saved;
+    const topics = state.priorities.size ? [...state.priorities] : ["Cleanliness", "Room & Comfort", "Staff & Service", "Location", "Food"];
+    const tag = (label, c) => `<span class="tag" style="color:${c.color};background:${c.bg}">${esc(label)}</span>`;
+    const star = (v) => (v != null ? `<b>${Number(v).toFixed(1)}★</b>` : "–");
+    const row = (name, cell) => `<tr><th scope="row">${esc(name)}</th>${hotels.map((h) => `<td>${cell(h)}</td>`).join("")}</tr>`;
+    const topic = (h, t) => {
+      const a = h.topics?.[t];
+      if (!a) return `<small>Not mentioned</small>`;
+      const tone = TONE[a.sentiment] || TONE.limited;
+      return `${tag(tone.label, tone)}${a.pos != null ? `<small>${a.pos} positive, ${a.neg} negative</small>` : ""}`;
+    };
+    const worst = (h) => {
+      const [t, a] = Object.entries(h.topics || {}).filter(([, a]) => ["negative", "mixed"].includes(a.sentiment))
+        .sort(([, a], [, b]) => (b.neg || 0) - (a.neg || 0))[0] || [];
+      return t ? `${esc(topicName(t))}${a.neg ? `<small>${a.neg} guest${a.neg === 1 ? "" : "s"}</small>` : ""}` : h.genuine < 10 ? `<small>Too few reviews to say</small>` : "None stands out";
+    };
+    return `<div class="cmp"><table>
+        <tr><td></td>${hotels.map((h) => `<th scope="col">${/^https?:/.test(h.url) && h.key !== hotelKey()
+          ? `<a href="${esc(h.url)}" target="_blank" rel="noopener">${esc(h.name)}</a>` : esc(h.name)}
+          <small>${h.key === hotelKey() ? "This hotel" : `Checked ${new Date(h.savedAt).toLocaleDateString(undefined, { day: "numeric", month: "short" })}`}</small></th>`).join("")}</tr>
+        ${row("Can you trust the reviews?", (h) => `${tag(h.label || "Unknown", LEVEL[h.level] || LEVEL.unknown)}<small>${h.genuine} of ${h.analyzed} passed</small>`)}
+        ${row("Worth booking?", (h) => esc(h.advice || "–"))}
+        ${row("Analysed rating", (h) => star(h.rating))}
+        ${row("Website rating", (h) => star(h.siteRating))}
+        ${row("Main complaint", worst)}
+        ${topics.map((t) => row(topicName(t), (h) => topic(h, t))).join("")}
+        <tr><td></td>${hotels.map((h) => `<td><button class="link" data-remove="${esc(h.key)}" aria-label="Remove ${esc(h.name)}">Remove</button></td>`).join("")}</tr>
+      </table></div>
+      ${hotels.length < 2 ? `<div class="msg">Open another hotel, check its reviews and save it to compare them here.</div>` : ""}
+      <div class="small">${state.priorities.size ? "The topics shown are your priorities." : "Choose what matters to you on a hotel's panel to compare those topics."}
+        Results are from the day each hotel was checked. Compare prices yourself.</div>`;
+  }
+
   // Counts for the hotel as a whole. We never say which reviews these are: the detector can be
   // wrong about a single review, and accusing a real guest would be unfair.
   function authenticityHtml(s) {
@@ -475,6 +612,7 @@
       return;
     }
 
+    const isSaved = state.saved.some((h) => h.key === hotelKey());
     const nChecked = s?.stats?.analyzed || 0;
     const site = S.getSiteRating();
     const pct = state.reading ? Math.round(100 * state.pagesDone / MAX_PAGES) : 8;
@@ -505,6 +643,9 @@
         </div>
         ${st.analyzed ? authenticityChart(st) : ""}
         ${adviceHtml(s)}
+        <div class="acts"><button class="btn" id="save" aria-pressed="${isSaved}">${isSaved ? "✓ Saved to compare" : "Save to compare"}</button>
+          ${state.note ? `<span class="small" role="status">${esc(state.note)}</span>` : ""}</div>
+        ${questionsHtml(s)}
         ${state.llmAvailable && s.verdict_source !== "llm"
           ? `<button class="link" id="llm" style="margin-top:6px" ${state.llmLoading || state.reading ? "disabled" : ""}>${state.llmLoading ? "Writing…" : "Get a written summary"}</button>` : ""}
         ${site.rating != null || r.genuine_only_avg != null ? "<h3>Ratings</h3>" : ""}
@@ -522,15 +663,19 @@
     const shortNote = nRead > n ? ` (${nRead - n} too short to judge)` : "";
     const footText = busy && !s ? "This can take about a minute."
       : nRead ? `Read ${state.allRead ? `all ${nRead}` : nRead} written reviews${shortNote}.${site.count ? ` This hotel has ${site.count.toLocaleString()} ratings; some may have no comment.` : ""}` : "Only reviews shown on this page are checked.";
+    const comparing = state.comparing && state.saved.length > 0;
+    const width = comparing ? ` style="width:min(${Math.max(360, 140 + 135 * state.saved.length)}px, calc(100vw - 36px))"` : "";
     root.innerHTML = `<style>${CSS}</style>
-      <div class="panel">
+      <div class="panel"${width}>
         <div class="head">
-          <div><div class="brand">Review Forensics</div><h2 class="serif">${esc(s?.hotel_name || S.getHotelName())}</h2></div>
+          <div><div class="brand">Review Forensics</div><h2 class="serif">${comparing ? "Compare hotels" : esc(s?.hotel_name || S.getHotelName())}</h2>
+            ${comparing ? `<button class="link" id="back">← Back to this hotel</button>`
+              : state.saved.length ? `<button class="link" id="compare">Compare saved hotels (${state.saved.length})</button>` : ""}</div>
           <button class="x" id="close" title="Minimise">×</button>
         </div>
         <div class="body">
-          ${content}
-          <div class="foot">
+          ${comparing ? compareHtml() : content}
+          <div class="foot" ${comparing ? "hidden" : ""}>
             <span>${footText}</span>
             <span class="btns">
               <button class="link" id="refresh" ${state.status === "loading" || state.reading ? "disabled" : ""}>Refresh</button>
@@ -550,6 +695,17 @@
     for (const d of root.querySelectorAll("details")) d.ontoggle = () => {
       if (d.open) state.expanded.add(d.dataset.id); else state.expanded.delete(d.dataset.id);
     };
+    const on = (id, fn) => { const el = root.getElementById(id); if (el) el.onclick = fn; };
+    const view = (comparing) => { state.comparing = comparing; state.note = ""; render(); root.querySelector(".panel").scrollTop = 0; };
+    on("compare", () => view(true));
+    on("back", () => view(false));
+    on("save", () => { state.note = ""; if (isSaved) removeHotel(hotelKey()); else saveHotel(); });
+    on("copy", async (e) => {
+      const btn = e.currentTarget;
+      try { await navigator.clipboard.writeText(questionsFor(s).map((x) => `- ${x.q}`).join("\n")); btn.textContent = "Copied"; }
+      catch { btn.textContent = "Couldn't copy. Select the text instead."; }
+    });
+    for (const b of root.querySelectorAll("[data-remove]")) b.onclick = () => removeHotel(b.dataset.remove);
     const llm = root.getElementById("llm");
     if (llm) llm.onclick = async () => {
       state.llmLoading = true; render();
@@ -579,6 +735,8 @@
     state.autoReadDone = false;
     state.pageNote = "";
     state.allRead = false;
+    state.comparing = false;
+    state.note = "";
     state.expanded.clear();
   }
 
@@ -602,12 +760,18 @@
     const cfg = await send({ type: "settings" });
     if (cfg.ok) state.autoExpand = cfg.settings.autoExpand;
     try {
-      const { priorities } = await chrome.storage.local.get("priorities");
+      const { priorities, savedHotels } = await chrome.storage.local.get(["priorities", "savedHotels"]);
+      state.saved = savedHotels || [];
       state.priorities = new Set((priorities || []).filter((t) => PRIORITIES.some(([topic]) => topic === t)));
     } catch {}
     send({ type: "health" }).then((h) => { if (h.ok) { state.llmAvailable = !!h.health.llm_summary; render(); } });
     render();
     observer.observe(document.body, { childList: true, subtree: true });
+    // A hotel was saved or removed in another tab.
+    if (!state.watching) chrome.storage.onChanged?.addListener((ch, area) => {
+      if (area === "local" && ch.savedHotels) { state.saved = ch.savedHotels.newValue || []; render(); }
+    });
+    state.watching = true;
     await scan();
   }
 

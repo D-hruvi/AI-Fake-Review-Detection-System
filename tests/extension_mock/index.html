@@ -43,9 +43,11 @@
   // ---------- fake review data: N pages x 10, two short ones per page ----------
   // ?pages=14   number of review pages
   // ?written=10 only the first 10 ratings have a comment; the rest show the site's placeholder
+  // ?hotelId=2&name=X  a different hotel; saved hotels are shared through localStorage
   // ?fakes=0.2  override the detector: this share of reviews is "fake", the rest "real"
   // ?old=1      act like the server before 1.5.0 (no confidence, recommendation or quotes)
   const Q = new URLSearchParams(location.search);
+  if (Q.has("name")) document.querySelector("h1").textContent = Q.get("name");
   const N_PAGES = +(Q.get("pages") || 14);
   const TOPICS = ["room", "breakfast", "pool", "staff", "location", "bathroom", "wifi", "check-in", "view", "restaurant"];
   const MOODS = [
@@ -112,9 +114,12 @@
     if (!r.ok) throw new Error("API " + r.status);
     return r.json();
   };
-  const store = {};
   window.chrome = {
-    storage: { local: { get: async () => ({ ...store }), set: async (o) => Object.assign(store, o) } },
+    storage: { local: { get: async () => JSON.parse(localStorage.getItem("rfMock") || "{}"),
+      set: async (o) => localStorage.setItem("rfMock", JSON.stringify({ ...JSON.parse(localStorage.getItem("rfMock") || "{}"), ...o })) },
+      onChanged: { addListener: (f) => addEventListener("storage", (e) => {
+        if (e.key === "rfMock") f({ savedHotels: { newValue: JSON.parse(e.newValue || "{}").savedHotels } }, "local");
+      }) } },
     runtime: {
       onMessage: { addListener: (f) => listeners.push(f) },
       sendMessage: (msg, cb) => {
